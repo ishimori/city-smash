@@ -25,23 +25,46 @@ if (UV.x > 15)  // 断面：砂利まじりの生のコンクリート
     float fade = saturate(1 - max(fwidth(p).x, fwidth(p).y));
     return float4(Col * (1 + (n - 0.5) * 0.35 * fade), 0);
 }
-if (UV.x > 1.5) return float4(Col, 0); // 床・柱など
-// 外壁の板：下が腰壁、上が3枚の窓
-float sill = smoothstep(0.27 - w.y, 0.27 + w.y, UV.y) * (1 - smoothstep(0.965 - w.y, 0.965 + w.y, UV.y));
-float side = smoothstep(0.02 - w.x, 0.02 + w.x, UV.x) * (1 - smoothstep(0.98 - w.x, 0.98 + w.x, UV.x));
-float3 cell = float3(UV.x * 3, floor(UV.x * 3), 0);
-float bar = 0.03, bw = w.x * 3;
-float d = min(frac(cell.x), 1 - frac(cell.x));
-float mull = lerp(smoothstep(bar - bw, bar + bw, d), 1 - 2 * bar, saturate(bw * 2 - 0.5));
-float glass = sill * side * mull;
-float h = frac(sin((cell.y + 1) * 17.31 + Rnd * 311.7) * 43758.5453);
+if (UV.x < -1) return float4(Col, 0); // 床・柱など
+// 外壁の板。整数部が模様の番号：0=事務所 1=れんが 2=ガラス 3=縦の柱 4=1階の店
+int st = (int)floor((UV.x + 0.5) / 2);
+float x = UV.x - st * 2, y = UV.y;
+float n = 3, lo = 0.27, hi = 0.965, edge = 0.02, bar = 0.03; // 1枚に並ぶ窓の数、窓の下端と上端、左右の余白、窓の間の柱（窓1つ分を1とする）
+if (st == 1) { n = 2; lo = 0.30; hi = 0.84; edge = 0; bar = 0.23; }
+if (st == 2) { n = 4; lo = 0.12; hi = 0.995; edge = 0; bar = 0.025; }
+if (st == 3) { n = 3; lo = 0.26; hi = 0.97; edge = 0; bar = 0.17; }
+if (st == 4) { n = 2; lo = 0.10; hi = 0.70; edge = 0.03; bar = 0.02; }
+float sill = smoothstep(lo - w.y, lo + w.y, y) * (1 - smoothstep(hi - w.y, hi + w.y, y));
+float side = edge > 0 ? smoothstep(edge - w.x, edge + w.x, x) * (1 - smoothstep(1 - edge - w.x, 1 - edge + w.x, x)) : 1;
+float cell = floor(x * n), bw = w.x * n;
+float d = min(frac(x * n), 1 - frac(x * n));
+float pane = lerp(smoothstep(bar - bw, bar + bw, d), 1 - 2 * bar, saturate(bw * 2 - 0.5));
+float glass = sill * side * pane;
+float h = frac(sin((cell + 1) * 17.31 + Rnd * 311.7) * 43758.5453);
 float h2 = frac(h * 91.7);
-float up = saturate((UV.y - 0.27) / 0.7);
+float up = saturate((y - lo) / (hi - lo));
 float3 g = lerp(float3(0.045, 0.10, 0.15), float3(0.16, 0.33, 0.44), up * 0.7 + h * 0.3); // 空を映したような濃淡
-float blind = step(0.8, h2) * smoothstep(0.75 - h * 0.5 - w.y, 0.75 - h * 0.5 + w.y, up);
+if (st == 2) g = lerp(float3(0.07, 0.20, 0.27), float3(0.22, 0.45, 0.55), up * 0.35 + frac(Rnd * 7.3) * 0.65);
+float blind = st == 2 || st == 4 ? 0 : step(0.8, h2) * smoothstep(0.75 - h * 0.5 - w.y, 0.75 - h * 0.5 + w.y, up);
 g = lerp(g, float3(0.62, 0.60, 0.54), blind * 0.75);
-g = lerp(g, float3(0.95, 0.68, 0.32), step(0.97, h) * 0.6); // 明かりのついた部屋
-float3 wall = Col * (UV.y < 0.27 ? 0.86 + 0.14 * step(0.03, UV.y) : 1.0);
+g = lerp(g, float3(0.95, 0.68, 0.32), (st == 4 ? step(0.45, h) * (0.25 + 0.4 * up) : step(0.97, h) * 0.6)); // 明かりのついた部屋と店
+float3 wall = Col * (y < lo ? 0.86 + 0.14 * step(0.03, y) : 1.0);
+if (st == 1)
+{
+    // れんがの目地と、窓の上下の石
+    float course = frac(y * 36), f = saturate(1.2 - w.y * 36 * 1.5);
+    wall = Col * (1 - 0.28 * f * step(0.8, course)) * (1 + (frac(sin(floor(y * 36) * 12.9 + floor(x * 22) * 78.2) * 43758.5) - 0.5) * 0.25 * f);
+    float stone = pane * (step(lo - 0.05, y) * step(y, lo) + step(hi, y) * step(y, hi + 0.06));
+    wall = lerp(wall, float3(0.55, 0.50, 0.42), stone);
+}
+if (st == 3) wall = lerp(Col * 1.08, Col * 0.42, pane); // 縦の柱を明るく、窓の間を暗くして上へ通す
+if (st == 4)
+{
+    // 店の看板。色は店ごとに変える
+    float k = floor(Rnd * 5.99);
+    float3 sign = k < 1 ? float3(0.50, 0.05, 0.04) : k < 2 ? float3(0.05, 0.22, 0.13) : k < 3 ? float3(0.05, 0.10, 0.28) : k < 4 ? float3(0.70, 0.40, 0.06) : k < 5 ? float3(0.10, 0.10, 0.11) : float3(0.60, 0.55, 0.45);
+    wall = lerp(Col * 0.8, sign, step(0.74, y) * step(y, 0.95));
+}
 return float4(lerp(wall, g, glass), glass * (1 - blind * 0.7));
 '''
     uv = node(unreal.MaterialExpressionTextureCoordinate)

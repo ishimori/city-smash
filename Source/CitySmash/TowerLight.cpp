@@ -46,6 +46,7 @@ namespace
 }
 
 TArray<ATower*> ATower::All;
+double ATower::CostLight = 0, ATower::CostTick = 0;
 
 bool ATower::Crowded(int32 Spare) const
 {
@@ -138,6 +139,19 @@ double ATower::StandTop() const
 	return GetActorLocation().Z + (Top + 1) * StoreyH;
 }
 
+void ATower::StandBoxes(TArray<FBox>& Out, double Margin) const
+{
+	const FVector O = GetActorLocation();
+	const double Top = StandTop();
+	for (int32 S = 0, E = 0; S < Type->Floors; S = E)
+	{
+		while (E < Type->Floors && Type->Inset(E) == Type->Inset(S)) { ++E; }
+		if (O.Z + S * StoreyH + 1 > Top) { break; }
+		const FVector H(Type->Half(S) + FVector2D(Margin, Margin), 0);
+		Out.Add(FBox(O - H + FVector(0, 0, S * StoreyH), FVector(O.X + H.X, O.Y + H.Y, FMath::Min(Top, O.Z + E * StoreyH))));
+	}
+}
+
 void ATower::PushBits(const FVector& Center, const FVector& Dir, double Radius, double Speed)
 {
 	const FVector Base = GetActorLocation();
@@ -156,6 +170,7 @@ void ATower::PushBits(const FVector& Center, const FVector& Dir, double Radius, 
 void ATower::StepLight(double Dt)
 {
 	if (!bMoving) { return; }
+	struct FClock { double T = FPlatformTime::Seconds(); ~FClock() { ATower::CostLight += FPlatformTime::Seconds() - T; } } Clock;
 	Dt = FMath::Min(Dt, 1 / 30.0);
 	const double G = 980 * Tuning.Gravity;
 	const FVector Base = GetActorLocation();
@@ -167,11 +182,10 @@ void ATower::StepLight(double Dt)
 	for (ATower* T : All)
 	{
 		if (T == this || FVector::DistSquared2D(T->GetActorLocation(), Base) > FMath::Square(9000.0)) { continue; }
-		const FVector O = T->GetActorLocation(), H(T->Type->BaysX * Bay / 2 + 30, T->Type->BaysY * Bay / 2 + 30, 0);
-		const double Top = T->StandTop();
-		if (Top > O.Z + 1) { Walls.Add({ FBox(O - H, FVector(O.X + H.X, O.Y + H.Y, Top)) }); }
+		TArray<FBox> Boxes; T->StandBoxes(Boxes, 30);
+		for (const FBox& B : Boxes) { Walls.Add({ B }); }
 	}
-	const FVector2D Mine(Type->BaysX * Bay / 2, Type->BaysY * Bay / 2);
+	TArray<FBox> Mine; StandBoxes(Mine, 0);
 	const double Stump = StandTop();
 	int32 StumpHits = 0;
 
@@ -218,8 +232,11 @@ void ATower::StepLight(double Dt)
 			Pose[Elements[e].Bone] = FTransform3f(FQuat4f(C.Rot), FVector3f(P - Base));
 			const FVector V = C.Vel + (C.W ^ R);
 			double Floor = City::Ground(P.Y) + City::Rubble(P.X, P.Y) + 40;
-			const bool bMine = !C.bHinge && FMath::Abs(P.X - Base.X) < Mine.X && FMath::Abs(P.Y - Base.Y) < Mine.Y && Stump > Floor;
-			if (bMine) { Floor = Stump + 20; }
+			// 自分の残った下の階（段の所はその屋上）の上に落ちる
+			double Roof = -1e9;
+			if (!C.bHinge) { for (const FBox& B : Mine) { if (P.X > B.Min.X && P.X < B.Max.X && P.Y > B.Min.Y && P.Y < B.Max.Y) { Roof = B.Max.Z; } } }
+			const bool bMine = Roof > Floor && Roof > Stump - 1;
+			if (Roof > Floor) { Floor = Roof + 20; }
 			bool bWall = false;
 			for (const FWall& W : Walls) { if (W.Box.IsInside(P)) { bWall = true; break; } }
 			if (bWall && V.SizeSquared() > 500 * 500) { Smash.Add(e); }

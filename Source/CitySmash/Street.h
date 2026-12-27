@@ -1,0 +1,32 @@
+#pragma once
+#include "CoreMinimal.h"
+
+class UInstancedStaticMeshComponent;
+class UStaticMesh;
+
+/** 通りにある物（車・木・街灯）と道の線。止まっている間は計算しない。爆発や崩れる瓦礫に近い物だけ、簡単な動きで飛ばす。 */
+class FStreet
+{
+public:
+	/** 通りの真ん中のX（左から）。4本目だけが広い大通り */
+	static constexpr int32 NumAve = 9;
+	static double AveX(int32 k) { return k == 4 ? 0 : (k - 4) * 3500 + (k < 4 ? -900 : 900); }
+	static double AveHalf(int32 k) { return k == 4 ? 850 : 300; }
+	static constexpr double Curb = 1110; // 列の中心から歩道の端まで
+
+	void Begin(UWorld* World);
+	/** 飛んだ物を元の場所へ戻す */
+	void Reset();
+	void Kick(const FVector& P, double Radius, double Speed);
+	void Tick(float Dt);
+	int32 Num() const { return Things.Num(); }
+	int32 Kicked = 0; // 飛んだ数（確認用）
+
+private:
+	struct FThing { int32 Mesh, Index; FVector Half; FTransform Home, Now; FVector Vel = FVector::ZeroVector, Spin = FVector::ZeroVector; float Heavy = 1, Age = 0; bool bMoving = false, bMoved = false; };
+	int32 AddMesh(AActor* Owner, UStaticMesh* Mesh, bool bShadow);
+	void Put(int32 Mesh, const FVector& Base, double Yaw, const FVector& Half, float Heavy, double Scale = 1);
+	TArray<TWeakObjectPtr<UInstancedStaticMeshComponent>> Meshes;
+	TArray<FThing> Things;
+	TArray<int32> Moving;
+};

@@ -2,6 +2,7 @@
 #include "GameFramework/GameModeBase.h"
 #include "GameFramework/Pawn.h"
 #include "Dust.h"
+#include "Street.h"
 #include "Tower.h"
 #include "SmashGame.generated.h"
 
@@ -76,6 +77,7 @@ private:
 	void BlastAt(const FVector& Entry, const FVector& Deep, const FVector& Dir, float Size);
 	void UpdateDust(float Dt);
 	FDust Dust;
+	FStreet Street;
 	FTuning Tuning;
 
 	EMode Mode = EMode::Mouse;
@@ -106,5 +108,6 @@ private:
 	double SecTurn = 0, SecMove = 0; FRotator LastCamRot = FRotator::ZeroRotator; FVector LastCamPos = FVector::ZeroVector; // 画面の動きの量
 	float CamPull = 1; double CamLift = 0;
 	float SecSum = 0, SecMax = 0; int32 SecCount = 0; double SecGame = 0;
+	double CostPawn = 0, CostDust = 0; // 1秒ごとの内訳（秒）
 	float FrameMax = 0, FrameSum = 0; int32 FrameCount = 0;
 };

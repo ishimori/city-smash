@@ -26,9 +26,25 @@
 #include "RenderTimer.h"
 #include "RHIStats.h"
 #include "Styling/CoreStyle.h"
+#include "Framework/Application/IInputProcessor.h"
+#include "Framework/Application/SlateApplication.h"
 #include "UnrealClient.h"
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/Text/STextBlock.h"
+
+/** 自動確認の間、そばで使っている本物のマウスとキーを受け付けない（台本の入力はここを通らない） */
+class FBlockRealInput : public IInputProcessor
+{
+public:
+	virtual void Tick(const float, FSlateApplication&, TSharedRef<ICursor>) override {}
+	virtual bool HandleMouseButtonDownEvent(FSlateApplication&, const FPointerEvent&) override { UE_LOGF(LogTemp, Display, "SMASH real click blocked"); return true; }
+	virtual bool HandleMouseButtonUpEvent(FSlateApplication&, const FPointerEvent&) override { return true; }
+	virtual bool HandleMouseButtonDoubleClickEvent(FSlateApplication&, const FPointerEvent&) override { UE_LOGF(LogTemp, Display, "SMASH real click blocked"); return true; }
+	virtual bool HandleMouseMoveEvent(FSlateApplication&, const FPointerEvent&) override { return true; }
+	virtual bool HandleMouseWheelOrGestureEvent(FSlateApplication&, const FPointerEvent&, const FPointerEvent*) override { return true; }
+	virtual bool HandleKeyDownEvent(FSlateApplication&, const FKeyEvent& E) override { return !E.IsCommandDown(); }
+	virtual bool HandleKeyUpEvent(FSlateApplication&, const FKeyEvent& E) override { return !E.IsCommandDown(); }
+};
 
 static constexpr float Spacing = 3500; // ビルの間隔（隣の壁まで約14m）
 
@@ -124,6 +140,7 @@ void ASmashPawn::BeginPlay()
 	MakeGround();
 	MakeHeli();
 	Dust.Begin(GetWorld());
+	Street.Begin(GetWorld());
 	ResetTower();
 
 	if (GEngine && GEngine->GameViewport)
@@ -181,6 +198,7 @@ void ASmashPawn::BeginPlay()
 		for (const FString& I : P) { AutoShots.Add(FCString::Atof(*I)); }
 	}
 	FParse::Value(Cmd, TEXT("-ShotDir="), ShotDir);
+	if (bAuto && FSlateApplication::IsInitialized()) { FSlateApplication::Get().RegisterInputPreProcessor(MakeShared<FBlockRealInput>()); }
 	if (FParse::Value(Cmd, TEXT("-CamYaw="), TYaw)) { Yaw = TYaw; }
 	SetMode(FParse::Param(Cmd, TEXT("Orbit")) ? EMode::Orbit : FParse::Param(Cmd, TEXT("KeyMode")) ? EMode::Keys : EMode::Mouse);
 	UE_LOGF(LogTemp, Display, "SMASH playable %.1fs after launch", FPlatformTime::Seconds() - GStartTime);
@@ -196,7 +214,7 @@ void ASmashPawn::MakeGround()
 		Keep.Add(A);
 		return A;
 	};
-	const FLinearColor Grass(0.26f, 0.36f, 0.22f), Road(0.17f, 0.18f, 0.20f), Pad(0.44f, 0.43f, 0.40f), Water(0.05f, 0.30f, 0.45f), Steel(0.62f, 0.16f, 0.07f);
+	const FLinearColor Grass(0.26f, 0.36f, 0.22f), Road(0.17f, 0.18f, 0.20f), Pad(0.40f, 0.39f, 0.37f), Water(0.05f, 0.30f, 0.45f), Steel(0.62f, 0.16f, 0.07f);
 	const double Wide = 16500, Far = 90000;
 	Box(FVector(-Far, -Far * 2, -3500), FVector(Far, City::Quay, City::SeaBed), Water, true); // 海底（見えない）
 	Box(FVector(-Far * 3, -Far * 4, City::SeaZ - 3000), FVector(Far * 3, City::Quay + 10, City::SeaZ), Water, false); // 薄いと光の計算が狂って真っ黒になる
@@ -205,24 +223,26 @@ void ASmashPawn::MakeGround()
 		const double Y = City::RowY(R), Z = R * City::Step;
 		const double Y0 = R == 0 ? City::Quay : Y - City::Flat, Y1 = R == City::Rows - 1 ? Far : Y + City::Flat;
 		Box(FVector(-Far, Y0, -3500), FVector(Far, Y1, Z), Grass, true);
-		Box(FVector(-Wide, Y0, Z), FVector(Wide, FMath::Min(Y1, Y + 2600), Z + 4), Road, false);
+		Box(FVector(-Wide, Y0, Z), FVector(Wide, FMath::Min(Y1, Y + City::Flat), Z + 4), Road, false);
 		if (R == City::Rows - 1) { continue; }
 		// 上の段への坂
 		const double Run = City::RowGap - 2 * City::Flat, Len = FMath::Sqrt(Run * Run + City::Step * City::Step), Roll = FMath::RadiansToDegrees(FMath::Atan2(City::Step, Run));
 		const FVector Mid(0, Y + City::RowGap / 2, Z + City::Step / 2);
 		const FRotator Tilt(0, 0, -Roll);
 		const FVector Up = Tilt.RotateVector(FVector::UpVector);
-		for (int32 k = 0; k < 2; ++k)
+		// 斜面は芝で、縦の通りだけ舗装する
+		for (int32 k = -1; k < FStreet::NumAve; ++k)
 		{
-			AActor* A = SpawnShape(Cube, Mid - Up * (k ? 0 : 400), FVector((k ? Wide : Far) / 50, Len / 100, k ? 0.08 : 8), k ? Road : Grass, k == 0);
+			AActor* A = SpawnShape(Cube, k < 0 ? Mid - Up * 400 : Mid + FVector(FStreet::AveX(k), 0, 0), FVector(k < 0 ? Far / 50 : FStreet::AveHalf(k) / 50, Len / 100, k < 0 ? 8 : 0.08), k < 0 ? Grass : Road, k < 0);
 			A->SetActorRotation(Tilt);
 			Keep.Add(A);
 		}
 	}
-	for (int32 i = 0; i < City::Rows * City::Cols; ++i)
+	// 通りに囲まれた区画。少し高い歩道にする
+	for (int32 R = 0; R < City::Rows; ++R) for (int32 k = 0; k + 1 < FStreet::NumAve; ++k)
 	{
-		const FVector P = Lot(i);
-		Box(P - FVector(1420, 1120, 0), P + FVector(1420, 1120, 10), Pad, false);
+		const double Y = City::RowY(R), Z = R * City::Step;
+		Box(FVector(FStreet::AveX(k) + FStreet::AveHalf(k), Y - FStreet::Curb, Z), FVector(FStreet::AveX(k + 1) - FStreet::AveHalf(k + 1), Y + FStreet::Curb, Z + 16), Pad, false);
 	}
 	// 湾にかかるつり橋と、向こう岸の丘（眺めるだけで壊れない）
 	const double By = -27000, Deck = 1500, Pylon = 11000, Tall = 8500;
@@ -269,16 +289,30 @@ void ASmashPawn::MakeTypes()
 	TypesKey = Key;
 	const double T0 = FPlatformTime::Seconds();
 	Types.Reset();
-	auto Add = [&](int32 Floors, int32 X, int32 Y, const FLinearColor& Wall)
+	const FVector Tank(170, 170, 290), Hut(230, 170, 150), Unit(110, 80, 60);
+	const TArray<FDesign> Designs = {
+		// 0 段々に細くなる高層（石灰岩）
+		{ 26, 5, 4, FLinearColor(0.56f, 0.46f, 0.32f), 3, { { 8, 1, 1 }, { 22, 2, 1 } }, { { EForm::Hut, { 0, 0 }, Hut } } },
+		// 1 ガラスの塔
+		{ 32, 3, 3, FLinearColor(0.13f, 0.21f, 0.27f), 2, {}, { { EForm::Hut, { 0, 0 }, FVector(420, 420, 130) } }, false },
+		// 2 赤れんがの集合住宅
+		{ 12, 5, 4, FLinearColor(0.38f, 0.11f, 0.06f), 1, {}, { { EForm::Tank, { 620, 300 }, Tank }, { EForm::Hut, { -500, -250 }, Hut } } },
+		// 3 クリーム色の中くらい
+		{ 16, 3, 4, FLinearColor(0.60f, 0.52f, 0.38f), 1, {}, { { EForm::Tank, { -250, 450 }, Tank }, { EForm::Hut, { 200, -400 }, Hut } } },
+		// 4 どっしりした事務所（階数は Tuning.ini の Floors）
+		{ Tuning.Floors, 4, 4, FLinearColor(0.50f, 0.37f, 0.23f), 0, {}, { { EForm::Tank, { 450, -400 }, Tank }, { EForm::Hut, { -300, 250 }, Hut } } },
+		// 5 とがった緑の屋根の塔
+		{ 26, 4, 4, FLinearColor(0.42f, 0.25f, 0.14f), 3, { { 14, 1, 1 } }, { { EForm::Spire, { 0, 0 }, FVector(440, 440, 900) } } },
+		// 6 低い店と住まい
+		{ 6, 4, 3, FLinearColor(0.27f, 0.12f, 0.07f), 1, {}, { { EForm::Tank, { -450, 200 }, Tank }, { EForm::Hut, { 400, -150 }, Unit } } },
+		// 7 白い板のようなビル
+		{ 20, 5, 2, FLinearColor(0.62f, 0.62f, 0.60f), 0, {}, { { EForm::Hut, { 300, 0 }, Hut }, { EForm::Hut, { -500, 100 }, Unit } }, false } };
+	for (const FDesign& D : Designs)
 	{
 		UTowerType* T = NewObject<UTowerType>(this);
-		T->Make(Tuning, Floors, X, Y, Wall);
+		T->Make(Tuning, D);
 		Types.Add(T);
-	};
-	Add(Tuning.Floors, 4, 4, FLinearColor(0.50f, 0.37f, 0.23f)); // 標準：石灰岩の色
-	Add(30, 3, 3, FLinearColor(0.20f, 0.29f, 0.38f));            // 細くて高い：青みの灰色
-	Add(12, 5, 4, FLinearColor(0.38f, 0.11f, 0.06f));            // 低くて広い：赤れんが
-	Add(16, 3, 4, FLinearColor(0.60f, 0.52f, 0.38f));            // 中くらい：クリーム色
+	}
 	UE_LOGF(LogTemp, Display, "SMASH types %.2fs", FPlatformTime::Seconds() - T0);
 }
 
@@ -289,6 +323,7 @@ void ASmashPawn::ResetTower()
 	Missiles.Reset();
 	Seconds.Reset();
 	Dust.Clear();
+	Street.Reset();
 	for (ATower* T : Towers) { T->Destroy(); }
 	Towers.Reset();
 	if (bAuto) { int32 Seed = 1; FParse::Value(FCommandLine::Get(), TEXT("-Seed="), Seed); FMath::RandInit(Seed); }
@@ -296,10 +331,10 @@ void ASmashPawn::ResetTower()
 	Tuning.Load();
 	MakeTypes();
 	static const int32 Plan[City::Rows * City::Cols] = {
-		2, 3, 2, 0,   3, 2, 3, 2,
-		0, 1, 3, 1,   0, 1, 2, 0,
-		3, 0, 1, 0,   1, 0, 1, 3,
-		2, 3, 0, 1,   0, 3, 0, 2 };
+		6, 2, 3, 6,   2, 6, 3, 2,
+		2, 4, 6, 0,   5, 3, 2, 4,
+		3, 1, 7, 5,   4, 0, 1, 3,
+		2, 0, 7, 1,   5, 3, 4, 6 };
 	int32 Num = UE_ARRAY_COUNT(Plan);
 	FParse::Value(FCommandLine::Get(), TEXT("-Towers="), Num);
 	City::ClearRubble();
@@ -352,6 +387,7 @@ void ASmashPawn::Fire(const FVector& From, const FVector& Dir)
 	Sound->Play(ESmash::Launch, Tuning.Volume * 0.5f);
 	Keep.Add(M.Actor);
 	Missiles.Add(M);
+	if (bAuto) { UE_LOGF(LogTemp, Display, "SMASH fire t=%.2f", AutoTime); }
 }
 
 void ASmashPawn::UpdateMissiles(float Dt)
@@ -370,7 +406,7 @@ void ASmashPawn::UpdateMissiles(float Dt)
 		{
 			const FVector P = FMath::Lerp(M.Pos, Next, (double)T);
 			// 入口に穴を開け、奥まで食い込んだ所で大きく爆発させる。奥の柱が先になくなるので、撃った向きへ倒れやすい
-			FVector Deep = P + Dir * (Struck && Struck->StandingRatio() > 0.5f ? FMath::Max(150.0, Struck->Depth(Dir) * Tuning.Pierce) : 150.0);
+			FVector Deep = P + Dir * (Struck && Struck->StandingRatio() > 0.5f ? FMath::Max(150.0, Struck->Depth(Dir, P.Z) * Tuning.Pierce) : 150.0);
 			Deep.Z = FMath::Max(Deep.Z, City::Surface(Deep.Y) + 150); // 地面の下では爆発させない
 			// 本格的に崩れているビルが多いときは、次のビルを軽い崩れ方にする
 			if (Struck && !Struck->IsBusy() && Struck->Crowded()) { Struck->GoLight(); }
@@ -421,6 +457,8 @@ void ASmashPawn::UpdateMissiles(float Dt)
 
 void ASmashPawn::BlastAt(const FVector& Entry, const FVector& Deep, const FVector& Dir, float Size)
 {
+	Street.Kick(Entry, Tuning.BlastRadius * 1.6, 2600);
+	Street.Kick(Deep, Tuning.BlastRadius * 1.6 * Size, 2600);
 	for (ATower* X : Towers) { X->Thaw(FBox::BuildAABB(Deep, FVector(Tuning.BlastRadius * 2))); }
 	for (ATower* X : Towers)
 	{
@@ -446,8 +484,15 @@ void ASmashPawn::UpdateDust(float Dt)
 			const FVector Out = ((P - Base).GetSafeNormal2D() + FMath::VRand().GetSafeNormal2D() * 0.6).GetSafeNormal2D();
 			Dust.Add(P + Out * 150, Out * FMath::FRandRange(250.f, 600.f) * (1 + Low * 2.2) + FVector(0, 0, FMath::FRandRange(20.f, 160.f)), 700, FMath::FRandRange(1300.f, 2400.f) * (1 + Low * 0.5), 6.5f + 3 * Low, 0.8f * Tuning.Dust);
 		}
+		// 地面の近くで砕けた瓦礫が、そばの車や木をはね飛ばす
+		for (int32 k = 0; k < N; k += 4)
+		{
+			const FVector& P = X->DustAt[k];
+			if (P.Z > -5000 && P.Z < City::Ground(P.Y) + 1000) { Street.Kick(P, 650, 1300); }
+		}
 		X->DustAt.Reset();
 	}
+	Street.Tick(Dt);
 	Dust.Tick(Dt, GetActorLocation(), GetActorRotation());
 }
 
@@ -552,7 +597,9 @@ void ASmashPawn::AutoTest(float Dt)
 	{
 		int32 Light = 0, Moving = 0;
 		for (ATower* X : Towers) { Light += X->IsLight(); Moving += X->NumMoving(); }
-		UE_LOGF(LogTemp, Display, "SMASH sec %.0f avg=%.1f max=%.0f game=%.1f busy=%d light=%d moving=%d slow=%.1f turn=%.1f move=%.0f gpu=%.1f dust=%d", AutoTime, SecSum / SecCount * 1000, SecMax * 1000, SecGame / SecCount, NumBusy(), Light, Moving, Slow, SecTurn, SecMove, FPlatformTime::ToMilliseconds(RHIGetGPUFrameCycles()), Dust.Num());
+		UE_LOGF(LogTemp, Display, "SMASH sec %.0f avg=%.1f max=%.0f game=%.1f busy=%d light=%d moving=%d cars=%d slow=%.1f turn=%.1f move=%.0f gpu=%.1f dust=%d", AutoTime, SecSum / SecCount * 1000, SecMax * 1000, SecGame / SecCount, NumBusy(), Light, Moving, Street.Kicked, Slow, SecTurn, SecMove, FPlatformTime::ToMilliseconds(RHIGetGPUFrameCycles()), Dust.Num());
+		UE_LOGF(LogTemp, Display, "SMASH cost %.0f tower=%.1f light=%.1f chain=%.1f dust=%.1f", AutoTime, ATower::CostTick / SecCount * 1000, ATower::CostLight / SecCount * 1000, CostPawn / SecCount * 1000, CostDust / SecCount * 1000);
+		ATower::CostTick = ATower::CostLight = CostPawn = CostDust = 0;
 		SecTurn = SecMove = 0;
 		SecSum = SecMax = 0; SecCount = 0; SecGame = 0;
 	}
@@ -1020,8 +1067,10 @@ void ASmashPawn::Tick(float Dt)
 	UGameplayStatics::SetGlobalTimeDilation(this, Slow);
 
 	if (bAuto) { AutoTest(Real); }
+	const double T0 = FPlatformTime::Seconds();
 	UpdateMissiles(Dt);
 	UpdateChain(Dt, Real);
+	CostPawn += FPlatformTime::Seconds() - T0;
 
 	// 外れた部材と窓の数に合わせて、崩れる音・地響き・ガラスの音を重ねる
 	CrunchTimer += Real; RumbleTimer += Real;
@@ -1045,5 +1094,7 @@ void ASmashPawn::Tick(float Dt)
 	Sound->Update(Real, FMath::GetMappedRangeValueClamped(FVector2f(0.2f, 1), FVector2f(0.5f, 1), Slow));
 
 	if (Mode == EMode::Orbit) { TickOrbit(PC, Real); } else { TickHeli(PC, Real); }
+	const double T1 = FPlatformTime::Seconds();
 	UpdateDust(Dt);
+	CostDust += FPlatformTime::Seconds() - T1;
 }

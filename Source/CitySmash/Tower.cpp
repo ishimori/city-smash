@@ -51,7 +51,7 @@ namespace
 	}
 
 	/** 平面の裏側（N・x <= D）だけを残す */
-	FSolid Clip(const FSolid& In, const FVector& N, double D)
+	FSolid Clip(const FSolid& In, const FVector& N, double D, bool bCut = true)
 	{
 		FSolid Out;
 		TArray<FVector> Rim;
@@ -81,7 +81,7 @@ namespace
 			const FVector U = (Rim[0] - C).GetSafeNormal(), W = FVector::CrossProduct(N, U);
 			Rim.Sort([&](const FVector& A, const FVector& B)
 				{ return FMath::Atan2((A - C) | W, (A - C) | U) < FMath::Atan2((B - C) | W, (B - C) | U); });
-			FFace Cap; Cap.N = N; Cap.bCut = true;
+			FFace Cap; Cap.N = N; Cap.bCut = bCut;
 			for (const FVector& R : Rim)
 			{
 				if (Cap.V.Num() == 0 || FVector::DistSquared(Cap.V.Last(), R) > 0.01) { Cap.V.Add(R); }
@@ -92,7 +92,7 @@ namespace
 	}
 
 	/** 箱を不揃いなかけらに割る */
-	TArray<FSolid> Shatter(const FVector& Half, int32 Num, FRandomStream& Rng)
+	TArray<FSolid> Shatter(const FVector& Half, int32 Num, FRandomStream& Rng, const FSolid* Whole = nullptr)
 	{
 		TArray<FVector> Seeds;
 		for (int32 i = 0; i < Num; ++i)
@@ -110,7 +110,7 @@ namespace
 		TArray<FSolid> Out;
 		for (int32 i = 0; i < Num; ++i)
 		{
-			FSolid P = MakeBox(Half);
+			FSolid P = Whole ? *Whole : MakeBox(Half);
 			for (int32 j = 0; j < Num; ++j)
 			{
 				if (i == j) { continue; }
@@ -119,6 +119,49 @@ namespace
 			}
 			if (P.Num() >= 4) { Out.Add(P); }
 		}
+		return Out;
+	}
+
+	FSolid Moved(FSolid P, const FVector& By)
+	{
+		for (FFace& F : P) { for (FVector& V : F.V) { V += By; } }
+		return P;
+	}
+
+	/** 屋上に載る物を、かけらに分けて作る */
+	TArray<FSolid> MakeForm(EForm Form, const FVector& H, FRandomStream& Rng)
+	{
+		TArray<FSolid> Out;
+		if (Form == EForm::Hut) { return Shatter(H, 3, Rng); }
+		if (Form == EForm::Tank)
+		{
+			// 4本の脚と、とがった屋根の木の樽
+			const double Leg = H.Z * 0.3, R = H.X * 0.94, Eave = H.Z * 0.5;
+			for (int32 a : { -1, 1 }) for (int32 b : { -1, 1 }) { Out.Add(Moved(MakeBox(FVector(H.X * 0.08, H.X * 0.08, Leg)), FVector(a * R * 0.62, b * R * 0.62, Leg - H.Z))); }
+			FSolid P = Clip(MakeBox(H), FVector(0, 0, -1), H.Z - 2 * Leg, false);
+			for (int32 k = 0; k < 10; ++k)
+			{
+				const double A = k * PI / 5;
+				P = Clip(P, FVector(FMath::Cos(A), FMath::Sin(A), 0), R, false);
+				const FVector N = FVector(FMath::Cos(A), FMath::Sin(A), R / (H.Z - Eave)).GetSafeNormal();
+				P = Clip(P, N, N.Z * H.Z, false);
+			}
+			Out.Append(Shatter(H, 3, Rng, &P));
+			return Out;
+		}
+		// 四角すいの屋根と、その上の針
+		const double Tip = H.Z * 0.15, Needle = H.X * 0.07;
+		FSolid P = MakeBox(H);
+		for (int32 k = 0; k < 4; ++k)
+		{
+			const double A = k * PI / 2;
+			const FVector N = FVector(FMath::Cos(A), FMath::Sin(A), H.X / (Tip + H.Z)).GetSafeNormal();
+			P = Clip(P, N, N.Z * Tip, false);
+		}
+		const double Cut = -H.Z * 0.5;
+		Out.Add(Clip(P, FVector(0, 0, 1), Cut));
+		Out.Add(Clip(P, FVector(0, 0, -1), -Cut));
+		Out.Add(Moved(MakeBox(FVector(Needle, Needle, (H.Z - Tip) / 2 + 40)), FVector(0, 0, (H.Z + Tip) / 2 - 40)));
 		return Out;
 	}
 }
@@ -172,11 +215,19 @@ ATower::ATower()
 	RootComponent = Comp;
 }
 
-void UTowerType::Make(const FTuning& Tuning, int32 InFloors, int32 InBaysX, int32 InBaysY, const FLinearColor& InWall)
+void UTowerType::Make(const FTuning& Tuning, const FDesign& InDesign)
 {
-	Floors = InFloors; BaysX = InBaysX; BaysY = InBaysY; Wall = InWall;
+	Design = InDesign;
+	Floors = Design.Floors; BaysX = Design.BaysX; BaysY = Design.BaysY;
 	MakeElements();
 	MakeCollection(Tuning);
+}
+
+FIntPoint UTowerType::Inset(int32 S) const
+{
+	FIntPoint I(0, 0);
+	for (const FDesign::FTier& T : Design.Tiers) { if (S >= T.From) { I = FIntPoint(T.InX, T.InY); } }
+	return I;
 }
 
 void UTowerType::MakeElements()
@@ -194,9 +245,11 @@ void UTowerType::MakeElements()
 	for (int32 S = -1; S < Floors; ++S)
 	{
 		const float Z0 = S * StoreyH;
+		const FIntPoint In = Inset(S);
+		const int32 i0 = In.X, i1 = BaysX - In.X, j0 = In.Y, j1 = BaysY - In.Y; // この階が占めるマス
 		if (S >= 0)
 		{
-			for (int32 i = 0; i <= BaysX; ++i) for (int32 j = 0; j <= BaysY; ++j)
+			for (int32 i = i0; i <= i1; ++i) for (int32 j = j0; j <= j1; ++j)
 			{
 				const int32 C = Add(EKind::Column, S, FVector(Ox + i * Bay, Oy + j * Bay, Z0 + (StoreyH - SlabT) / 2), FVector(ColW / 2, ColW / 2, (StoreyH - SlabT) / 2));
 				Col.Add(FIntVector4(S, i, j, 0), C);
@@ -206,12 +259,14 @@ void UTowerType::MakeElements()
 				}
 			}
 		}
-		for (int32 i = 0; i < BaysX; ++i) for (int32 j = 0; j < BaysY; ++j)
+		// 端の床は柱の外面まで広げる。段の上端と1階の上は、さらに張り出す
+		const bool bTop = S == Floors - 1 || Inset(S + 1) != In;
+		const float Out = ColW / 2 + (S >= 0 && Design.bCornice ? (bTop ? 40 : S == 0 ? 22 : 0) : 0);
+		for (int32 i = i0; i < i1; ++i) for (int32 j = j0; j < j1; ++j)
 		{
-			// 端の床は柱の外面まで広げる
 			FVector Lo(Ox + i * Bay, Oy + j * Bay, Z0 + StoreyH - SlabT), Hi(Lo.X + Bay, Lo.Y + Bay, Z0 + StoreyH);
-			if (i == 0) { Lo.X -= ColW / 2; } if (i == BaysX - 1) { Hi.X += ColW / 2; }
-			if (j == 0) { Lo.Y -= ColW / 2; } if (j == BaysY - 1) { Hi.Y += ColW / 2; }
+			if (i == i0) { Lo.X -= Out; } if (i == i1 - 1) { Hi.X += Out; }
+			if (j == j0) { Lo.Y -= Out; } if (j == j1 - 1) { Hi.Y += Out; }
 			const int32 T = Add(S < 0 ? EKind::Foundation : EKind::Slab, S, (Lo + Hi) / 2, (Hi - Lo) / 2);
 			Slab.Add(FIntVector4(S, i, j, 0), T);
 			if (const int32* L = Slab.Find(FIntVector4(S, i - 1, j, 0))) { Link(T, *L); }
@@ -222,10 +277,10 @@ void UTowerType::MakeElements()
 			}
 		}
 		if (S < 0) { continue; }
-		for (int32 Side = 0; Side < 4; ++Side) for (int32 k = 0; k < (Side < 2 ? BaysY : BaysX); ++k)
+		for (int32 Side = 0; Side < 4; ++Side) for (int32 k = Side < 2 ? j0 : i0; k < (Side < 2 ? j1 : i1); ++k)
 		{
-			const bool bX = Side < 2; // 面の向き
-			const int32 Across = bX ? BaysX : BaysY, Edge = (Side % 2) ? Across : 0;
+			const bool bX = Side < 2, bFar = Side % 2 == 1; // 面の向き
+			const int32 Edge = bX ? (bFar ? i1 : i0) : (bFar ? j1 : j0);
 			const float Along = (bX ? Oy : Ox) + (k + 0.5f) * Bay, Fixed = (bX ? Ox : Oy) + Edge * Bay;
 			// 腰壁と窓を1枚の板にする。窓の模様は素材が描く
 			const float Tall = (StoreyH - SlabT) / 2;
@@ -233,12 +288,26 @@ void UTowerType::MakeElements()
 			const FVector H = bX ? FVector(12, (Bay - ColW) / 2 - 1, Tall - 1) : FVector((Bay - ColW) / 2 - 1, 12, Tall - 1);
 			const int32 P = Add(EKind::Panel, S, C, H);
 			Elements[P].Mass *= PanelBody; // 窓は軽いので、柱にかかる重さは腰壁の分だけ数える
-			const int32 a = bX ? (Edge ? Across - 1 : 0) : k, b = bX ? k : (Edge ? Across - 1 : 0);
+			const int32 Cell = bFar ? Edge - 1 : Edge, a = bX ? Cell : k, b = bX ? k : Cell;
 			Link(P, Slab[FIntVector4(S - 1, a, b, 0)]);
 			Link(P, Col[FIntVector4(S, bX ? Edge : k, bX ? k : Edge, 0)]);
 			Link(P, Col[FIntVector4(S, bX ? Edge : k + 1, bX ? k + 1 : Edge, 0)]);
 		}
 	}
+	for (const FDesign::FOnRoof& R : Design.Roof)
+	{
+		const int32 T = Add(EKind::Roof, Floors - 1, FVector(R.At, Floors * StoreyH + R.Half.Z + 1), R.Half);
+		Elements[T].Form = R.Form;
+		Elements[T].Mass *= 0.2f; // 中は空なので軽い
+		for (const auto& It : Slab)
+		{
+			const FElement& F = Elements[It.Value];
+			if (F.Storey == Floors - 1 && FMath::Abs(F.Center.X - R.At.X) < F.Half.X + R.Half.X && FMath::Abs(F.Center.Y - R.At.Y) < F.Half.Y + R.Half.Y) { Link(T, It.Value); }
+		}
+	}
+	Above.Init(0, Floors + 1);
+	for (const FElement& E : Elements) { if (E.Kind != EKind::Foundation) { Above[E.Storey] += E.Mass; } }
+	for (int32 S = Floors - 1; S >= 0; --S) { Above[S] += Above[S + 1]; }
 }
 
 void UTowerType::MakeCollection(const FTuning& Tuning)
@@ -253,8 +322,9 @@ void UTowerType::MakeCollection(const FTuning& Tuning)
 	for (int32 e = 0; e < Elements.Num(); ++e)
 	{
 		FElement& E = Elements[e];
-		const int32 N = E.Kind == EKind::Slab ? 4 : E.Kind == EKind::Column ? 2 : E.Kind == EKind::Panel ? 2 : 1;
-		for (FSolid& P : Shatter(E.Half, N, Rng))
+		const int32 N = E.Kind == EKind::Slab ? (Elements.Num() > 1000 ? 3 : 4) : // 部材の多い高層は、破片が増えすぎて重くならないように粗く割る
+			 E.Kind == EKind::Column ? 2 : E.Kind == EKind::Panel ? 2 : 1;
+		for (FSolid& P : E.Form == EForm::None ? Shatter(E.Half, N, Rng) : MakeForm(E.Form, E.Half, Rng))
 		{
 			FVector C = FVector::ZeroVector; int32 Num = 0;
 			for (const FFace& F : P) { for (const FVector& V : F.V) { C += V; ++Num; } NumV += F.V.Num(); NumF += F.V.Num() - 2; }
@@ -307,17 +377,23 @@ void UTowerType::MakeCollection(const FTuning& Tuning)
 		const float Tint = Rng.FRandRange(-0.02f, 0.02f);
 		FRandomStream Room(Sh.Element * 7919); // 同じ板のかけらは同じ窓の模様にする
 		const float Rnd = Room.FRand();
-		const bool bEdgeX = FMath::Abs(E.Center.X) + E.Half.X > Bay * BaysX / 2 - 1, bEdgeY = FMath::Abs(E.Center.Y) + E.Half.Y > Bay * BaysY / 2 - 1;
+		const FVector2D Wide = Half(E.Storey), Next = E.Storey + 1 < Floors ? Half(E.Storey + 1) : FVector2D::ZeroVector;
+		const bool bEdge = FMath::Abs(E.Center.X) + E.Half.X > Wide.X - 1 || FMath::Abs(E.Center.Y) + E.Half.Y > Wide.Y - 1;
+		const bool bRoof = FMath::Abs(E.Center.X) > Next.X || FMath::Abs(E.Center.Y) > Next.Y || E.Storey == Floors - 1; // 上に階がない床
+		const FLinearColor Wall = Design.Wall;
 		// 面の色：外に見える所は外壁の色、床は部屋ごとに違う色、天井と中の柱は白っぽく
 		auto Paint = [&](const FVector& N) -> FLinearColor
 		{
 			const FLinearColor Shade(Tint, Tint, Tint, 0);
+			if (E.Form == EForm::Tank) { return Sh.Center.Z < -E.Half.Z * 0.5 ? FLinearColor(0.10f, 0.10f, 0.11f) : N.Z > 0.3 ? FLinearColor(0.20f, 0.19f, 0.18f) + Shade : FLinearColor(0.33f, 0.18f, 0.09f) + Shade * 2; }
+			if (E.Form == EForm::Spire) { return FLinearColor(0.05f, 0.19f, 0.14f) + Shade * 0.5f; } // 緑青の銅
+			if (E.Form == EForm::Hut) { return N.Z > 0.5 ? FLinearColor(0.40f, 0.39f, 0.37f) + Shade : Wall * 0.85f + Shade; }
 			if (E.Kind == EKind::Panel) { return Wall + Shade; }
-			if (E.Kind == EKind::Column) { return (bEdgeX || bEdgeY) ? Wall * 1.12f + Shade : FLinearColor(0.60f, 0.58f, 0.54f) + Shade; }
+			if (E.Kind == EKind::Column) { return bEdge ? Wall * 1.12f + Shade : FLinearColor(0.60f, 0.58f, 0.54f) + Shade; }
 			if (E.Kind == EKind::Foundation) { return FLinearColor(0.30f, 0.30f, 0.30f); }
 			if (N.Z < -0.5) { return FLinearColor(0.62f, 0.61f, 0.58f) + Shade; }
 			if (N.Z < 0.5) { return Wall * 1.12f + Shade; }
-			if (E.Storey == Floors - 1) { return FLinearColor(0.42f, 0.41f, 0.39f) + Shade; }
+			if (bRoof) { return FLinearColor(0.42f, 0.41f, 0.39f) + Shade; }
 			static const FLinearColor Floor[] = { FLinearColor(0.42f, 0.27f, 0.15f), FLinearColor(0.20f, 0.30f, 0.36f), FLinearColor(0.46f, 0.40f, 0.30f), FLinearColor(0.40f, 0.16f, 0.12f) };
 			return Floor[E.Storey % 4] + Shade;
 		};
@@ -332,12 +408,12 @@ void UTowerType::MakeCollection(const FTuning& Tuning)
 			Color.A = Rnd;
 			const FVector3f B = FVector3f::CrossProduct(N, T);
 			const bool bWindow = E.Kind == EKind::Panel && !Face.bCut && FMath::Abs(E.Half.X > E.Half.Y ? Face.N.Y : Face.N.X) > 0.5;
-			// 素材への合図：窓のある面は0〜1、ほかの面は4、断面は20からのメートル
+			// 素材への合図：窓のある面は「模様の番号×2＋0〜1」、ほかの面は-4、断面は30前後のメートル
 			auto PaintUV = [&](const FVector& P)
 			{
-				if (bWindow) { return FVector2f(((E.Half.X > E.Half.Y ? P.X / E.Half.X : P.Y / E.Half.Y) + 1) / 2, (P.Z / E.Half.Z + 1) / 2); }
+				if (bWindow) { return FVector2f((E.Storey == 0 ? 4 : Design.Style) * 2 + ((E.Half.X > E.Half.Y ? P.X / E.Half.X : P.Y / E.Half.Y) + 1) / 2, (P.Z / E.Half.Z + 1) / 2); }
 				if (Face.bCut) { return FVector2f(30 + (FVector3f(P) | T) / 100, 30 + (FVector3f(P) | B) / 100); }
-				return FVector2f(4, 4);
+				return FVector2f(-4, -4);
 			};
 			for (const FVector& P : Face.V)
 			{
@@ -511,9 +587,10 @@ void ATower::Break(const TArray<int32>& Release, const TArray<int32>& Upper)
 	LastBreak = Age;
 }
 
-double ATower::Depth(const FVector& Dir) const
+double ATower::Depth(const FVector& Dir, double Z) const
 {
-	return FMath::Min(Type->BaysX * Bay / FMath::Max(0.01, FMath::Abs(Dir.X)), Type->BaysY * Bay / FMath::Max(0.01, FMath::Abs(Dir.Y)));
+	const FVector2D H = Type->HalfAt(Z - GetActorLocation().Z);
+	return FMath::Min(2 * H.X / FMath::Max(0.01, FMath::Abs(Dir.X)), 2 * H.Y / FMath::Max(0.01, FMath::Abs(Dir.Y)));
 }
 
 void ATower::Blast(const FVector& Center, const FVector& Dir, float PushScale, float Size)
@@ -610,25 +687,22 @@ void ATower::Solve(float Dt)
 	const int32 N = Type->Floors;
 	TArray<double> W; TArray<FVector2D> M; TArray<TArray<int32>> Cols;
 	W.Init(0, N + 1); M.Init(FVector2D::ZeroVector, N + 1); Cols.SetNum(N);
-	double Full = 0;
 	for (int32 e = 0; e < Elements.Num(); ++e)
 	{
 		const FElement& E = Elements[e];
 		if (E.Kind == EKind::Foundation) { continue; }
-		if (E.Storey == 0) { Full += E.Mass; }
 		if (!E.bStanding) { continue; }
-		// 柱と壁はその階の柱より下、床はその階の柱が支える
-		const int32 K = E.Kind == EKind::Slab ? E.Storey : E.Storey - 1;
+		// 柱と壁はその階の柱より下、床と屋上の物はその階の柱が支える
+		const int32 K = E.Kind == EKind::Slab || E.Kind == EKind::Roof ? E.Storey : E.Storey - 1;
 		if (K >= 0) { W[K] += E.Mass; M[K] += FVector2D(E.Center) * E.Mass; }
 		if (E.Kind == EKind::Column) { Cols[E.Storey].Add(e); }
 	}
 	for (int32 S = N - 2; S >= 0; --S) { W[S] += W[S + 1]; M[S] += M[S + 1]; }
 
-	const int32 NumCols = Type->NumColumns();
 	for (int32 S = 0; S < N; ++S)
 	{
 		if (W[S] <= 0) { break; }
-		const int32 n = Cols[S].Num();
+		const int32 n = Cols[S].Num(), NumCols = Type->NumColumns(S);
 		if (n == NumCols) { continue; }
 		const FVector2D Com = M[S] / W[S];
 		FVector2D C = FVector2D::ZeroVector;
@@ -644,7 +718,7 @@ void ATower::Solve(float Dt)
 		double Reach = -1e9;
 		for (int32 e : Cols[S]) { Reach = FMath::Max(Reach, (FVector2D(Elements[e].Center) - C) | Od); }
 		const bool bTopple = n == 0 || (O.Size() > 1 && O.Size() > Reach + 30);
-		const double Design = Full * (N - S) / NumCols;
+		const double Design = Type->Above[S] / NumCols;
 
 		TArray<int32> Fail;
 		if (!bTopple)
@@ -669,7 +743,7 @@ void ATower::Solve(float Dt)
 		for (int32 e = 0; e < Elements.Num(); ++e)
 		{
 			FElement& E = Elements[e];
-			if (E.bReleased || !(E.Storey > S || (E.Storey == S && E.Kind == EKind::Slab))) { continue; }
+			if (E.bReleased || !(E.Storey > S || (E.Storey == S && (E.Kind == EKind::Slab || E.Kind == EKind::Roof)))) { continue; }
 			Upper.Add(e);
 			// つながりの再計算は何かが外れたときだけ走るので、壁を1枚だけ外す（最上階では床を1枚）
 			if (Kick.Num() == 0 && E.bStanding && (E.Kind == EKind::Panel || S == N - 1)) { Kick.Add(e); }
@@ -796,6 +870,12 @@ bool ATower::PressOn(ATower& Other, float Dt)
 	const UTowerType& O = *Other.Type;
 	const FVector OBase = Other.GetActorLocation(), Base = GetActorLocation();
 	const FBox Box = FBox(OBase - FVector(O.BaysX * Bay / 2, O.BaysY * Bay / 2, 0), OBase + FVector(O.BaysX * Bay / 2, O.BaysY * Bay / 2, Other.Height())).ExpandBy(FVector(170, 170, 0));
+	auto Touching = [&](const FVector& P)
+	{
+		const FVector L = P - OBase;
+		const FVector2D H = O.HalfAt(L.Z) + FVector2D(170, 170);
+		return L.Z > 0 && L.Z < Other.Height() && FMath::Abs(L.X) < H.X && FMath::Abs(L.Y) < H.Y;
+	};
 	Other.Load = FMath::Max(0.f, Other.Load - 3 * Dt); // 軽くもたれているだけなら倒れない
 	if (!Comp->Bounds.GetBox().Intersect(Box)) { return false; }
 
@@ -809,7 +889,7 @@ bool ATower::PressOn(ATower& Other, float Dt)
 		if (E.bStanding || E.bReleased) { continue; }
 		const FVector3f L = CS[E.Bone].GetTranslation();
 		const FVector P = Base + FVector(L);
-		if (!Box.IsInside(P)) { continue; }
+		if (!Touching(P)) { continue; }
 		const FVector V = FVector(L - LastPos[e]) / Dt;
 		Mid += P; Vel += V; ++Num;
 		Force += 0.3f + FMath::Min(V.Size(), 2500.0) / 300;
@@ -826,11 +906,12 @@ bool ATower::PressOn(ATower& Other, float Dt)
 	if (Other.Crowded(1)) { Other.GoLight(); }
 	Other.ReadState();
 	// 当たった所を砕く
-	const FVector Hit(FMath::Clamp(Mid.X, OBase.X - O.BaysX * Bay / 2, OBase.X + O.BaysX * Bay / 2), FMath::Clamp(Mid.Y, OBase.Y - O.BaysY * Bay / 2, OBase.Y + O.BaysY * Bay / 2), Mid.Z);
+	const FVector2D Wide = O.HalfAt(Mid.Z - OBase.Z);
+	const FVector Hit(FMath::Clamp(Mid.X, OBase.X - Wide.X, OBase.X + Wide.X), FMath::Clamp(Mid.Y, OBase.Y - Wide.Y, OBase.Y + Wide.Y), Mid.Z);
 	Other.Blast(Hit, D, 0.35f);
 	// 横から押されると、反対側の柱に力が集まってつぶれる。残った側を支点に、押された向きへ倒れる
 	const int32 S = FMath::Clamp(FMath::FloorToInt32((Mid.Z - OBase.Z) / StoreyH * FMath::FRandRange(0.2f, 0.5f)), 0, FMath::Max(0, O.Floors - 5));
-	const float Half = (FMath::Abs(D.X) * O.BaysX + FMath::Abs(D.Y) * O.BaysY) * Bay / 2;
+	const float Half = FMath::Abs(D.X) * O.Half(S).X + FMath::Abs(D.Y) * O.Half(S).Y;
 	TArray<int32> Crush;
 	for (int32 e = 0; e < Other.Elements.Num(); ++e)
 	{
@@ -844,6 +925,7 @@ bool ATower::PressOn(ATower& Other, float Dt)
 
 void ATower::Tick(float Dt)
 {
+	struct FClock { double T = FPlatformTime::Seconds(); ~FClock() { ATower::CostTick += FPlatformTime::Seconds() - T; } } Clock;
 	Super::Tick(Dt);
 	// 破片などがぶつかって部材が外れたビルは、柱の計算を始める
 	WakeTimer += Dt;

@@ -15,12 +15,27 @@ struct FTuning
 	void Load();
 };
 
-enum class EKind : uint8 { Foundation, Column, Slab, Panel };
+enum class EKind : uint8 { Foundation, Column, Slab, Panel, Roof }; // Roof=屋上に載る物（給水塔など）
+enum class EForm : uint8 { None, Tank, Spire, Hut };
 struct FElement
 {
 	EKind Kind; int32 Storey; FVector Center, Half; float Mass = 0;
+	EForm Form = EForm::None;
 	int32 Bone = INDEX_NONE; TArray<int32> Shards; TArray<int32> Links;
 	float Damage = 0; bool bStanding = true; bool bReleased = false;
+};
+
+/** ビルの設計図。From階から上は、四方を InX・InY マスずつ引っ込める（左右対称なので重心は真ん中のまま） */
+struct FDesign
+{
+	struct FTier { int32 From, InX, InY; };
+	struct FOnRoof { EForm Form; FVector2D At; FVector Half; }; // 一番上の屋上に載せる
+	int32 Floors = 22, BaysX = 4, BaysY = 4;
+	FLinearColor Wall;
+	int32 Style = 0; // 窓の模様。0=事務所 1=れんが 2=ガラス 3=縦の柱（1階はどれも店）
+	TArray<FTier> Tiers;
+	TArray<FOnRoof> Roof;
+	bool bCornice = true; // 段の上端に張り出しを付ける
 };
 
 /** ビルの型。形と壊れ方の元データを1回だけ作り、同じ型のビル全部で使い回す。 */
@@ -29,12 +44,18 @@ class UTowerType : public UObject
 {
 	GENERATED_BODY()
 public:
-	void Make(const FTuning& InTuning, int32 InFloors, int32 InBaysX, int32 InBaysY, const FLinearColor& InWall);
-	int32 NumColumns() const { return (BaysX + 1) * (BaysY + 1); }
+	void Make(const FTuning& InTuning, const FDesign& InDesign);
+	/** S階で引っ込めるマスの数 */
+	FIntPoint Inset(int32 S) const;
+	int32 NumColumns(int32 S = 0) const { const FIntPoint I = Inset(S); return (BaysX - 2 * I.X + 1) * (BaysY - 2 * I.Y + 1); }
+	/** S階の、中心から壁までの長さ */
+	FVector2D Half(int32 S) const { const FIntPoint I = Inset(S); return FVector2D(BaysX - 2 * I.X, BaysY - 2 * I.Y) * 250; }
+	FVector2D HalfAt(double Z) const { return Half(FMath::Clamp(FMath::FloorToInt32(Z / 350), 0, Floors - 1)); }
+	TArray<double> Above; // 壊れていないときの、S階から上の重さ
 
 	UPROPERTY() TObjectPtr<UGeometryCollection> Collection;
 	int32 Floors = 22, BaysX = 4, BaysY = 4;
-	FLinearColor Wall;
+	FDesign Design;
 	TArray<FElement> Elements;
 	TArray<FTransform3f> RestCS;
 
@@ -69,8 +90,10 @@ public:
 	int32 Topples = 0, SeenTopples = 0;
 	bool bShot = false; // ミサイルが直接当たった
 	void Blast(const FVector& Center, const FVector& Dir, float Push = 1, float Size = 1);
-	/** 向きDirに沿った建物の奥行き */
-	double Depth(const FVector& Dir) const;
+	/** 高さZで、向きDirに沿った建物の奥行き */
+	double Depth(const FVector& Dir, double Z) const;
+	/** まだ立っている部分を、広さの同じ階ごとの箱にする（下から順、世界座標） */
+	void StandBoxes(TArray<FBox>& Out, double Margin) const;
 	/** このビルから倒れてきた塊が、隣のビルを押す。耐えきれなくなったら true（隣が倒れ始める） */
 	bool PressOn(ATower& Other, float Dt);
 	/** 次の PressOn で速さを測れるように、今の位置を覚える */
@@ -90,6 +113,7 @@ public:
 	/** 細かい計算で崩れているものが多すぎて、次は軽い崩れ方にすべきか。Spare=残しておく枠 */
 	bool Crowded(int32 Spare = 0) const;
 	static TArray<ATower*> All; // 街のビル全部
+	static double CostLight, CostTick; // 確認用：軽い崩れ方と、ビル全体の処理にかかった時間（秒）
 	float Height() const { return Type->Floors * 350.f; }
 	void AddStatus(int32& Standing, int32& Free, int32& Active, int32& Total) const;
 	bool IsTouched() const { return bTouched; }
