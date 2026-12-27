@@ -37,6 +37,10 @@ private:
 	/** 街じゅうのビルのうち、線分が最初に当たる位置 */
 	bool Trace(const FVector& A, const FVector& B, float& OutT, bool bStandingOnly = false, ATower** Which = nullptr) const;
 	void Fire(const FVector& From, const FVector& Dir);
+	/** 線の上のビルを、手前から順に全部貫く */
+	void FireLaser(const FVector& From, const FVector& Dir);
+	/** 焼き切った所の光・火花・煙 */
+	void Burn(const FVector& P, const FVector& Dir);
 	void UpdateMissiles(float Dt);
 	void AutoTest(float Dt);
 	void UpdateChain(float Dt, float Real);
@@ -74,7 +78,9 @@ private:
 	TArray<FMissile> Missiles;
 	struct FFlash { TWeakObjectPtr<AActor> Actor; float Age = 0, Peak = 0; };
 	TArray<FFlash> Flashes;
-	struct FSecond { float Wait; TWeakObjectPtr<ATower> Target; FVector Pos, Dir; };
+	struct FBeam { TWeakObjectPtr<AActor> Actor; TWeakObjectPtr<class UMaterialInstanceDynamic> Paint; float Age = 0, Peak = 1, Thick = 1, Length = 1; };
+	TArray<FBeam> Beams;
+	struct FSecond { float Wait; TWeakObjectPtr<ATower> Target; FVector Pos, Dir; float Length = 0; }; // Length>0 はレーザー
 	TArray<FSecond> Seconds; // 少し遅れて、下の階で起きる2回目の爆発
 	void BlastAt(const FVector& Entry, const FVector& Deep, const FVector& Dir, float Size);
 	void UpdateDust(float Dt);

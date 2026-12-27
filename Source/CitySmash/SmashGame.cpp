@@ -330,6 +330,8 @@ void ASmashPawn::ResetTower()
 	for (FMissile& M : Missiles) { if (M.Actor) { M.Actor->Destroy(); } }
 	Missiles.Reset();
 	Seconds.Reset();
+	for (FBeam& B : Beams) { if (B.Actor.IsValid()) { B.Actor->Destroy(); } }
+	Beams.Reset();
 	Dust.Clear();
 	Street.Reset();
 	for (ATower* T : Towers) { T->Destroy(); }
@@ -412,7 +414,9 @@ bool ASmashPawn::Trace(const FVector& A, const FVector& B, float& OutT, bool bSt
 
 void ASmashPawn::Fire(const FVector& From, const FVector& Dir)
 {
-	if (!Board.Spend()) { return; }
+	FScoreBoard::EWeapon Weapon;
+	if (!Board.Spend(Weapon)) { return; }
+	if (Weapon == FScoreBoard::EWeapon::Laser) { FireLaser(From, Dir); return; }
 	FMissile M;
 	M.Pos = From;
 	M.Vel = Dir * Tuning.MissileSpeed;
@@ -425,8 +429,66 @@ void ASmashPawn::Fire(const FVector& From, const FVector& Dir)
 	if (bAuto) { UE_LOGF(LogTemp, Display, "SMASH fire t=%.2f", AutoTime); }
 }
 
+void ASmashPawn::FireLaser(const FVector& From, const FVector& Dir)
+{
+	FVector End = From + Dir * 60000;
+	const double Tg = HitGround(From, End);
+	if (Tg <= 1) { End = FMath::Lerp(From, End, Tg); }
+	struct FHit { float T; ATower* X; };
+	TArray<FHit> Hits;
+	for (ATower* X : Towers) { float T; if (X->Trace(From, End, T)) { Hits.Add({ T, X }); } }
+	Hits.Sort([](const FHit& A, const FHit& B) { return A.T < B.T; });
+	const double Full = FVector::Dist(From, End);
+	for (int32 i = 0; i < Hits.Num(); ++i)
+	{
+		const FVector P = FMath::Lerp(From, End, (double)Hits[i].T);
+		Seconds.Add({ 0.05f + i * 0.07f, Hits[i].X, P, Dir, (float)FMath::Max(100.0, FMath::Min3(Hits[i].X->Depth(Dir, P.Z), Full - FVector::Dist(From, P), 6000.0)) });
+	}
+	// 光の線。白い芯と、まわりの青い光
+	for (int32 k = 0; k < 2; ++k)
+	{
+		AActor* A = SpawnShape(TEXT("/Engine/BasicShapes/Cylinder.Cylinder"), (From + End) / 2, FVector(1), FLinearColor::White, false);
+		UStaticMeshComponent* C = Cast<AStaticMeshActor>(A)->GetStaticMeshComponent();
+		UMaterialInstanceDynamic* M = UMaterialInstanceDynamic::Create(LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/M_Beam.M_Beam")), A);
+		M->SetVectorParameterValue(TEXT("Color"), k == 0 ? FLinearColor(0.75f, 0.95f, 1) : FLinearColor(0.03f, 0.42f, 1));
+		C->SetMaterial(0, M);
+		C->SetCastShadow(false);
+		A->SetActorRotation(FRotationMatrix::MakeFromZ(Dir).ToQuat());
+		Beams.Add({ A, M, 0, k == 0 ? 7.f : 2.2f, k == 0 ? 0.55f : 2.4f, (float)Full });
+	}
+	Sound->Play(ESmash::Laser, Tuning.Volume * 0.8f);
+	UE_LOGF(LogTemp, Display, "SMASH laser towers=%d t=%.2f", Hits.Num(), AutoTime);
+}
+
+void ASmashPawn::Burn(const FVector& P, const FVector& Dir)
+{
+	AActor* Lamp = GetWorld()->SpawnActor<AActor>();
+	UPointLightComponent* L = NewObject<UPointLightComponent>(Lamp);
+	Lamp->SetRootComponent(L);
+	L->SetMobility(EComponentMobility::Movable);
+	L->bUseInverseSquaredFalloff = false;
+	L->LightFalloffExponent = 3;
+	L->SetIntensity(12); L->SetAttenuationRadius(3500); L->SetLightColor(FLinearColor(0.35f, 0.75f, 1)); L->SetCastShadows(false);
+	L->RegisterComponent();
+	Lamp->SetActorLocation(P - Dir * 500);
+	Flashes.Add({ Lamp, 0, 12 });
+	for (int32 i = 0; i < 5; ++i) { const FVector V = FMath::VRand(); Dust.Add(P + V * 200, V * 700 + FVector(0, 0, 300), 450, 800, 1.8f, 1, 0.4f, FMath::FRandRange(0.4f, 0.8f)); }
+	for (int32 i = 0; i < 14; ++i) { Dust.Spark(P, (FMath::VRand() - Dir * 0.7 + FVector(0, 0, 0.3)) * FMath::FRandRange(1800.f, 5200.f), 0.9f); }
+}
+
 void ASmashPawn::UpdateMissiles(float Dt)
 {
+	for (int32 i = Beams.Num() - 1; i >= 0; --i)
+	{
+		FBeam& B = Beams[i];
+		B.Age += Dt;
+		if (!B.Actor.IsValid() || !B.Paint.IsValid()) { Beams.RemoveAt(i); continue; }
+		if (B.Age > 0.8f) { B.Actor->Destroy(); Beams.RemoveAt(i); continue; }
+		// ぱっと太くなり、細くなりながら消える
+		const float K = B.Age / 0.8f, Wide = B.Thick * FMath::Min(1.f, B.Age / 0.05f + 0.3f) * (1 - 0.75f * K);
+		B.Actor->SetActorScale3D(FVector(Wide, Wide, B.Length / 100));
+		B.Paint->SetScalarParameterValue(TEXT("Power"), B.Peak * FMath::Square(1 - K));
+	}
 	for (int32 i = Missiles.Num() - 1; i >= 0; --i)
 	{
 		FMissile& M = Missiles[i];
@@ -477,7 +539,18 @@ void ASmashPawn::UpdateMissiles(float Dt)
 		FSecond& B = Seconds[i];
 		B.Wait -= Dt;
 		if (B.Wait > 0) { continue; }
-		if (B.Target.IsValid()) { BlastAt(B.Pos, B.Pos, B.Dir, Tuning.SecondBlast); Explode(B.Pos); }
+		if (B.Target.IsValid() && B.Length > 0)
+		{
+			ATower* X = B.Target.Get();
+			if (!X->IsBusy() && X->Crowded()) { X->GoLight(); }
+			X->bShot = true;
+			X->Thaw(FBox(TArray<FVector>{ B.Pos, B.Pos + B.Dir * B.Length }).ExpandBy(Tuning.BlastRadius));
+			X->Blast(B.Pos, B.Dir, 0.8f, Tuning.LaserSize, B.Length);
+			Street.Kick(B.Pos, Tuning.BlastRadius, 2000);
+			Burn(B.Pos, B.Dir); Burn(B.Pos + B.Dir * B.Length, B.Dir * -1);
+			Sound->Play(ESmash::Boom, Tuning.Volume * Loud(B.Pos) * 0.5f, 5000);
+		}
+		else if (B.Target.IsValid()) { BlastAt(B.Pos, B.Pos, B.Dir, Tuning.SecondBlast); Explode(B.Pos); }
 		Seconds.RemoveAt(i);
 	}
 	for (int32 i = Flashes.Num() - 1; i >= 0; --i)
@@ -1103,7 +1176,9 @@ void ASmashPawn::Tick(float Dt)
 		{
 			bUiClick = true;
 			UE_LOGF(LogTemp, Display, "SMASH button %d", (int32)Hover);
-			Board.SetChallenge(Hover == FScoreBoard::EDo::Challenge);
+			if (Hover == FScoreBoard::EDo::Missile) { Board.Pick(FScoreBoard::EWeapon::Missile); }
+			else if (Hover == FScoreBoard::EDo::Laser) { Board.Pick(FScoreBoard::EWeapon::Laser); }
+			else { Board.SetChallenge(Hover == FScoreBoard::EDo::Challenge); }
 			if (Hover == FScoreBoard::EDo::Challenge) { ResetTower(); } // 撃ち放題は、今の街のまま続ける
 		}
 	}

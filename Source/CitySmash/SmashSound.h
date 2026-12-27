@@ -2,8 +2,8 @@
 #include "Components/ActorComponent.h"
 #include "SmashSound.generated.h"
 
-/** 発射・爆発・崩れる・地響き・倒れ始め（ぶつかり）・ガラス */
-enum class ESmash : uint8 { Launch, Boom, Crunch, Rumble, Thud, Glass, Num };
+/** 発射・爆発・崩れる・地響き・倒れ始め（ぶつかり）・ガラス・レーザー */
+enum class ESmash : uint8 { Launch, Boom, Crunch, Rumble, Thud, Glass, Laser, Num };
 
 /** 音。素材は使わず、起動時に計算で作った波形を鳴らす。種類ごとに少しずつ違う波形を持つ。 */
 UCLASS()

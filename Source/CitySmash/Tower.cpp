@@ -206,6 +206,7 @@ void FTuning::Load()
 	Get(TEXT("ChainResist"), ChainResist);
 	Get(TEXT("Pierce"), Pierce);
 	Get(TEXT("HeavyMax"), HeavyMax);
+	Get(TEXT("LaserSize"), LaserSize);
 	Get(TEXT("MovingMax"), MovingMax);
 }
 
@@ -622,9 +623,9 @@ double ATower::Depth(const FVector& Dir, double Z) const
 	return FMath::Min(2 * H.X / FMath::Max(0.01, FMath::Abs(Dir.X)), 2 * H.Y / FMath::Max(0.01, FMath::Abs(Dir.Y)));
 }
 
-void ATower::Blast(const FVector& Center, const FVector& Dir, float PushScale, float Size)
+void ATower::Blast(const FVector& Center, const FVector& Dir, float PushScale, float Size, float Length)
 {
-	if (Comp->Bounds.GetBox().ComputeSquaredDistanceToPoint(Center) > FMath::Square(Tuning.BlastRadius * 1.2f)) { return; }
+	if (Length <= 0 && Comp->Bounds.GetBox().ComputeSquaredDistanceToPoint(Center) > FMath::Square(Tuning.BlastRadius * 1.2f)) { return; }
 	ReadState();
 	const TArray<FTransform3f>& CS = Poses();
 	FRandomStream Rng(FMath::Rand());
@@ -634,7 +635,8 @@ void ATower::Blast(const FVector& Center, const FVector& Dir, float PushScale, f
 		const FElement& E = Elements[e];
 		if (E.Kind == EKind::Foundation) { continue; }
 		const FTransform3f& T = CS[E.Bone];
-		const FVector L(T.InverseTransformPosition(FVector3f(Center - GetActorLocation())));
+		const FVector Near = Length > 0 ? OnLine(Center, Dir, Length, GetActorLocation() + FVector(T.GetTranslation())) : Center;
+		const FVector L(T.InverseTransformPosition(FVector3f(Near - GetActorLocation())));
 		const float D = FMath::Sqrt(FBox(-E.Half, E.Half).ComputeSquaredDistanceToPoint(L)); // 部材の表面までの距離
 		const float R = Tuning.BlastRadius * Size * Rng.FRandRange(0.8f, 1.1f);
 		if (D < R)
@@ -646,7 +648,7 @@ void ATower::Blast(const FVector& Center, const FVector& Dir, float PushScale, f
 	}
 	Break(Hit, {});
 	UE_LOGF(LogTemp, Display, "SMASH blast z=%.0f hit=%d push=%d", Center.Z, Hit.Num(), Push.Num());
-	if (bLight) { PushBits(Center, Dir, Tuning.BlastRadius * Size, Tuning.BlastSpeed * PushScale); return; }
+	if (bLight) { PushBits(Center, Dir, Tuning.BlastRadius * Size, Tuning.BlastSpeed * PushScale, Length); return; }
 
 	// 部材を外した次の瞬間に、近いものを砕き、外へ飛ばす
 	TArray<int32> ShatterBones, PushBones;
@@ -670,18 +672,18 @@ void ATower::Blast(const FVector& Center, const FVector& Dir, float PushScale, f
 		});
 	} });
 	const float Speed = Tuning.BlastSpeed * PushScale, Radius = Tuning.BlastRadius * Size;
-	Pending.Add({ 4, [OnPhysics, PushBones, Center, Dir, Speed, Radius]()
+	Pending.Add({ 4, [OnPhysics, PushBones, Center, Dir, Speed, Radius, Length]()
 	{
-		OnPhysics([PushBones, Center, Dir, Speed, Radius](Chaos::FPhysicsSolver* Solver, FGeometryCollectionPhysicsProxy* Proxy)
+		OnPhysics([PushBones, Center, Dir, Speed, Radius, Length](Chaos::FPhysicsSolver* Solver, FGeometryCollectionPhysicsProxy* Proxy)
 		{
 			for (int32 b : PushBones)
 			{
 				auto* P = Proxy->GetParticle_Internal(b);
 				if (!P || P->Disabled() || P->Parent() || P->ObjectState() == Chaos::EObjectStateType::Kinematic) { continue; }
-				const FVector D = P->GetX() - Center;
+				const FVector D = P->GetX() - OnLine(Center, Dir, Length, P->GetX());
 				const float Fall = FMath::Clamp(1.2f - D.Size() / (Radius * 1.6f), 0.15f, 1.f);
 				// 外へ押し出しつつ、少し上と、着弾してきた側へ吹き返す
-				const FVector V = (D.GetSafeNormal() + FVector(0, 0, 0.35f) - Dir * 0.45f) * Speed * Fall * FMath::FRandRange(0.5f, 1.2f);
+				const FVector V = (D.GetSafeNormal() + FVector(0, 0, 0.35f) + Dir * Blow(Length)) * Speed * Fall * FMath::FRandRange(0.5f, 1.2f);
 				P->SetV(P->GetV() + V);
 				P->SetW(FMath::VRand() * FMath::FRandRange(0.5f, 4.f));
 				Solver->GetEvolution()->WakeParticle(P);

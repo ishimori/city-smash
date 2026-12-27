@@ -10,7 +10,7 @@ namespace
 	constexpr int32 Rate = 44100;
 	/** 種類ごとの音量と、同時に鳴らす数の上限。足し合わせて大きすぎる分は、最後の抑え（BeginPlay）が受け持つ */
 	struct FMix { float Gain; int32 Max; };
-	constexpr FMix Mix[(int32)ESmash::Num] = { { 0.8f, 3 }, { 1.7f, 4 }, { 0.9f, 5 }, { 0.9f, 3 }, { 1.2f, 3 }, { 0.85f, 4 } };
+	constexpr FMix Mix[(int32)ESmash::Num] = { { 0.8f, 3 }, { 1.7f, 4 }, { 0.9f, 5 }, { 0.9f, 3 }, { 1.2f, 3 }, { 0.85f, 4 }, { 1.1f, 2 } };
 
 	/** 低い音だけを通す（2段） */
 	struct FLow
@@ -140,6 +140,23 @@ namespace
 		FadeOut(S, 0.3f);
 		return S;
 	}
+
+	/** レーザー：高い所から落ちてくる張りつめた音と、焼き切る雑音 */
+	TArray<float> MakeLaser(FRandomStream& R)
+	{
+		TArray<float> S = Silence(1.5f);
+		FLow Hiss, Body; double A = 0, B = 0, Sub = 0; const float Tune = R.FRandRange(0.94f, 1.06f);
+		for (int32 i = 0; i < S.Num(); ++i)
+		{
+			const float T = (float)i / Rate, Hz = (150 + 1500 * FMath::Exp(-T * 7) + 260 * FMath::Exp(-T * 1.6f)) * Tune;
+			A += 2 * PI * Hz / Rate; B += 2 * PI * Hz * 1.012 / Rate; Sub += 2 * PI * (48 + 70 * FMath::Exp(-T * 8)) / Rate;
+			const float Tone = (FMath::Tanh(2.4f * FMath::Sin(A)) + FMath::Tanh(2.4f * FMath::Sin(B))) * 0.28f * FMath::Exp(-T * 3.2f);
+			const float X = Noise(R), Burn = (X - Hiss.Run(X, 1800)) * 0.35f * FMath::Exp(-T * 5) + Body.Run(X, 420) * 3 * FMath::Exp(-T * 3);
+			S[i] = FMath::Tanh(1.5f * (Tone + Burn + FMath::Sin(Sub) * 0.9f * FMath::Exp(-T * 3))) * (1 - FMath::Exp(-T * 700));
+		}
+		FadeOut(S, 0.4f);
+		return S;
+	}
 }
 
 void USmashSound::BeginPlay()
@@ -148,7 +165,7 @@ void USmashSound::BeginPlay()
 	const double T0 = FPlatformTime::Seconds();
 	FRandomStream R(7);
 	using FMaker = TArray<float> (*)(FRandomStream&);
-	const FMaker Makers[] = { MakeLaunch, MakeBoom, MakeCrunch, MakeRumble, MakeThud, MakeGlass };
+	const FMaker Makers[] = { MakeLaunch, MakeBoom, MakeCrunch, MakeRumble, MakeThud, MakeGlass, MakeLaser };
 	for (int32 k = 0; k < (int32)ESmash::Num; ++k)
 	{
 		for (int32 n = 0; n < 3; ++n) { Pcm[k].Add(ToPcm(Makers[k](R))); }

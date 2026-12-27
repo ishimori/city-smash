@@ -154,16 +154,16 @@ void ATower::StandBoxes(TArray<FBox>& Out, double Margin) const
 	}
 }
 
-void ATower::PushBits(const FVector& Center, const FVector& Dir, double Radius, double Speed)
+void ATower::PushBits(const FVector& Center, const FVector& Dir, double Radius, double Speed, double Length)
 {
 	const FVector Base = GetActorLocation();
 	for (int32 b = 0; b < Bits.Num(); ++b)
 	{
 		if (Bits[b].State == 0) { continue; }
-		const FVector D = Base + FVector(Pose[b].GetTranslation()) - Center;
+		const FVector P = Base + FVector(Pose[b].GetTranslation()), D = P - OnLine(Center, Dir, Length, P);
 		if (D.SizeSquared() > Radius * Radius * 1.7) { continue; }
 		const double Fall = FMath::Clamp(1.2 - D.Size() / (Radius * 1.6), 0.15, 1.0);
-		Bits[b].Vel += (D.GetSafeNormal() + FVector(0, 0, 0.35) - Dir * 0.45) * Speed * Fall * FMath::FRandRange(0.5f, 1.2f);
+		Bits[b].Vel += (D.GetSafeNormal() + FVector(0, 0, 0.35) + Dir * Blow(Length)) * Speed * Fall * FMath::FRandRange(0.5f, 1.2f);
 		Bits[b].State = 1; Bits[b].Life = 0;
 	}
 	bMoving = true;

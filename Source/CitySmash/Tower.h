@@ -11,7 +11,7 @@ struct FTuning
 	int32 Floors = 22;
 	float BlastRadius = 700, ColumnCapacity = 1.3f, FailSpeed = 3, ElementStrength = 1.5e5f, ShardStrength = 6e4f;
 	float BlastSpeed = 1400, MinImpactSpeed = 15, MissileSpeed = 14000, Gravity = 2.5f, CrackSpread = 0.95f, SnapAngle = 24;
-	float HeliSpeed = 5000, HeliClimb = 3000, AimSpeed = 2.3f, SlowRate = 0.2f, Shake = 0, CameraFollow = 0, EscapeSpeed = 1200, SecondBlast = 1, Dust = 1, Volume = 0.8f, AutoSlow = 3, ChainResist = 5, Pierce = 0.6f, HeavyMax = 1, MovingMax = 2500;
+	float HeliSpeed = 5000, HeliClimb = 3000, AimSpeed = 2.3f, SlowRate = 0.2f, Shake = 0, CameraFollow = 0, EscapeSpeed = 1200, SecondBlast = 1, Dust = 1, Volume = 0.8f, AutoSlow = 3, ChainResist = 5, Pierce = 0.6f, HeavyMax = 1, MovingMax = 2500, LaserSize = 0.7f;
 	void Load();
 };
 
@@ -98,7 +98,8 @@ public:
 	/** 倒れ始めた回数。増えたら、まわりで固まっている破片を動けるように戻す */
 	int32 Topples = 0, SeenTopples = 0;
 	bool bShot = false; // ミサイルが直接当たった
-	void Blast(const FVector& Center, const FVector& Dir, float Push = 1, float Size = 1);
+	/** Length>0 なら、CenterからDirへ伸びる長い形で壊す（レーザー） */
+	void Blast(const FVector& Center, const FVector& Dir, float Push = 1, float Size = 1, float Length = 0);
 	/** 高さZで、向きDirに沿った建物の奥行き */
 	double Depth(const FVector& Dir, double Z) const;
 	/** まだ立っている部分を、広さの同じ階ごとの箱にする（下から順、世界座標） */
@@ -146,7 +147,11 @@ private:
 	void LightBreak(const TArray<int32>& Release, const TArray<int32>& Upper);
 	void LightTopple(int32 Storey, const FVector2D& Edge, const FVector2D& Dir, bool bHinge);
 	void Free(int32 e, const FVector& Vel);
-	void PushBits(const FVector& Center, const FVector& Dir, double Radius, double Speed);
+	void PushBits(const FVector& Center, const FVector& Dir, double Radius, double Speed, double Length);
+	/** CenterからDirへLengthだけ伸びる線の上で、Pに一番近い点 */
+	static FVector OnLine(const FVector& Center, const FVector& Dir, double Length, const FVector& P) { return Length > 0 ? Center + Dir * FMath::Clamp((P - Center) | Dir, 0.0, Length) : Center; }
+	/** 爆発は撃った側へ少し吹き返し、レーザーは奥へ押す */
+	static double Blow(double Length) { return Length > 0 ? 0.5 : -0.45; }
 	bool bLight = false, bMoving = false;
 	int32 LastCut = INDEX_NONE;
 	TArray<FTransform3f> Pose;
