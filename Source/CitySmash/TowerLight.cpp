@@ -79,6 +79,7 @@ void ATower::Free(int32 e, const FVector& Vel)
 	FElement& E = Elements[e];
 	if (InChunk[e] == Loose) { return; }
 	E.bReleased = true; E.bStanding = false;
+	DustAt.Add(GetActorLocation() + FVector(Pose[E.Bone].GetTranslation()));
 	InChunk[e] = Loose;
 	for (int32 s : E.Shards)
 	{

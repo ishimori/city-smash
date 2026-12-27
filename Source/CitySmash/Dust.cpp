@@ -1,0 +1,69 @@
+#include "Dust.h"
+#include "City.h"
+#include "Components/InstancedStaticMeshComponent.h"
+#include "Engine/StaticMesh.h"
+#include "Engine/World.h"
+#include "GameFramework/Actor.h"
+#include "Materials/MaterialInterface.h"
+
+void FDust::Begin(UWorld* World)
+{
+	AActor* A = World->SpawnActor<AActor>();
+	UInstancedStaticMeshComponent* C = NewObject<UInstancedStaticMeshComponent>(A);
+	A->SetRootComponent(C);
+	C->SetStaticMesh(LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Plane.Plane")));
+	C->SetMaterial(0, LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/M_Dust.M_Dust")));
+	C->SetCollisionProfileName(TEXT("NoCollision"));
+	C->SetCastShadow(false);
+	C->SetNumCustomDataFloats(3);
+	C->RegisterComponent();
+	TArray<FTransform> Empty; Empty.Init(FTransform(FQuat::Identity, FVector::ZeroVector, FVector::ZeroVector), Max);
+	C->AddInstances(Empty, false, true);
+	Mesh = C;
+}
+
+void FDust::Add(const FVector& Pos, const FVector& Vel, float Size, float Grow, float Life, float Amount, float Bright)
+{
+	if (Puffs.Num() >= Max) { return; }
+	FPuff P{ Pos, Vel, Size, Grow, Life * FMath::FRandRange(0.75f, 1.25f), Amount, Bright * FMath::FRandRange(0.88f, 1.08f) };
+	P.Roll = FMath::FRandRange(-25.f, 25.f); P.Spin = FMath::FRandRange(-5.f, 5.f); P.Seed = FMath::FRandRange(0.f, 60.f);
+	Puffs.Add(P);
+}
+
+void FDust::Tick(float Dt, const FVector& Eye, const FRotator& View)
+{
+	UInstancedStaticMeshComponent* C = Mesh.Get();
+	if (!C) { return; }
+	for (int32 i = Puffs.Num() - 1; i >= 0; --i)
+	{
+		FPuff& P = Puffs[i];
+		P.Age += Dt;
+		if (P.Age > P.Life) { Puffs.RemoveAtSwap(i); continue; }
+		P.Vel *= FMath::Exp(-1.1f * Dt);
+		P.Pos += (P.Vel + FVector(-60, -40, 45)) * Dt; // ゆるい風
+		P.Roll += P.Spin * Dt;
+		P.Pos.Z = FMath::Max(P.Pos.Z, City::Surface(P.Pos.Y) + 200);
+		P.Far = FVector::Dist(P.Pos, Eye);
+	}
+	Puffs.Sort([](const FPuff& A, const FPuff& B) { return A.Far > B.Far; }); // 奥から順に重ねる
+	const FVector Look = View.Vector(), Right = FRotationMatrix(FRotator(0, View.Yaw, 0)).GetScaledAxis(EAxis::Y);
+	TArray<FTransform> T; T.Init(FTransform(FQuat::Identity, FVector::ZeroVector, FVector::ZeroVector), Max);
+	for (int32 i = 0; i < Max; ++i)
+	{
+		float Data[3] = { 0, 0, 1 };
+		if (Puffs.IsValidIndex(i))
+		{
+			const FPuff& P = Puffs[i];
+			const float Size = P.Size + P.Grow * (1 - FMath::Exp(-0.75f * P.Age));
+			// 板の表をカメラへ向ける。板の下側が模様の下（影の側）になる
+			const FVector X = FQuat(Look, FMath::DegreesToRadians(P.Roll)).RotateVector(Right);
+			T[i] = FTransform(FRotationMatrix::MakeFromZX(-Look, X).ToQuat(), P.Pos, FVector(Size / 100));
+			const float K = P.Age / P.Life;
+			// 目の前の煙は薄くして、画面をふさがないようにする
+			Data[0] = P.Amount * FMath::Min(1.f, P.Age / 0.25f) * FMath::Square(1 - K) * FMath::Clamp((P.Far - 1500) / 3500, 0.f, 1.f);
+			Data[1] = P.Seed; Data[2] = P.Bright;
+		}
+		C->SetCustomData(i, MakeArrayView(Data, 3), false);
+	}
+	C->BatchUpdateInstancesTransforms(0, T, true, true, true);
+}

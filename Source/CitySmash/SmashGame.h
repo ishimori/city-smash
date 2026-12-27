@@ -1,6 +1,7 @@
 #pragma once
 #include "GameFramework/GameModeBase.h"
 #include "GameFramework/Pawn.h"
+#include "Dust.h"
 #include "Tower.h"
 #include "SmashGame.generated.h"
 
@@ -67,6 +68,11 @@ private:
 	TArray<FMissile> Missiles;
 	struct FFlash { TWeakObjectPtr<AActor> Actor; float Age = 0; };
 	TArray<FFlash> Flashes;
+	struct FSecond { float Wait; TWeakObjectPtr<ATower> Target; FVector Pos, Dir; };
+	TArray<FSecond> Seconds; // 少し遅れて、下の階で起きる2回目の爆発
+	void BlastAt(const FVector& Entry, const FVector& Deep, const FVector& Dir, float Size);
+	void UpdateDust(float Dt);
+	FDust Dust;
 	FTuning Tuning;
 
 	EMode Mode = EMode::Mouse;

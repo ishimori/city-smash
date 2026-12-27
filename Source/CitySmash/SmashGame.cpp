@@ -112,6 +112,7 @@ void ASmashPawn::BeginPlay()
 	Super::BeginPlay();
 	MakeGround();
 	MakeHeli();
+	Dust.Begin(GetWorld());
 	ResetTower();
 
 	if (GEngine && GEngine->GameViewport)
@@ -275,6 +276,8 @@ void ASmashPawn::ResetTower()
 	const double T0 = FPlatformTime::Seconds();
 	for (FMissile& M : Missiles) { if (M.Actor) { M.Actor->Destroy(); } }
 	Missiles.Reset();
+	Seconds.Reset();
+	Dust.Clear();
 	for (ATower* T : Towers) { T->Destroy(); }
 	Towers.Reset();
 	if (bAuto) { int32 Seed = 1; FParse::Value(FCommandLine::Get(), TEXT("-Seed="), Seed); FMath::RandInit(Seed); }
@@ -359,12 +362,13 @@ void ASmashPawn::UpdateMissiles(float Dt)
 			// 本格的に崩れているビルが多いときは、次のビルを軽い崩れ方にする
 			if (Struck && !Struck->IsBusy() && Struck->Crowded()) { Struck->GoLight(); }
 			if (Struck) { Struck->bShot = true; }
-			for (ATower* X : Towers) { X->Thaw(FBox::BuildAABB(Deep, FVector(Tuning.BlastRadius * 2))); }
-			for (ATower* X : Towers)
+			// 立っているビルなら、少し遅れて下の階でも爆発する。上だけでなく全体が崩れる
+			if (Struck && !Struck->HasFallen() && Tuning.SecondBlast > 0)
 			{
-				if (!Deep.Equals(P, 160)) { X->Blast(P + Dir * 50, Dir, 1, 0.5f); }
-				X->Blast(Deep, Dir);
+				const FVector Base = Struck->GetActorLocation();
+				Seconds.Add({ 0.45f, Struck, FVector(Base.X, Base.Y, Base.Z + FMath::Max(500.0, (P.Z - Base.Z) * 0.4)) + Dir.GetSafeNormal2D() * 250, Dir });
 			}
+			BlastAt(P, Deep, Dir, 1);
 			Explode(P);
 		}
 		if (bHit || M.Life > 6)
@@ -377,14 +381,54 @@ void ASmashPawn::UpdateMissiles(float Dt)
 		M.Pos = Next;
 		M.Actor->SetActorLocation(Next);
 	}
+	for (int32 i = Seconds.Num() - 1; i >= 0; --i)
+	{
+		FSecond& B = Seconds[i];
+		B.Wait -= Dt;
+		if (B.Wait > 0) { continue; }
+		if (B.Target.IsValid()) { BlastAt(B.Pos, B.Pos, B.Dir, Tuning.SecondBlast); Explode(B.Pos); }
+		Seconds.RemoveAt(i);
+	}
 	for (int32 i = Flashes.Num() - 1; i >= 0; --i)
 	{
 		FFlash& F = Flashes[i];
 		F.Age += Dt;
 		if (!F.Actor.IsValid()) { Flashes.RemoveAt(i); continue; }
 		if (F.Age > 0.22f) { F.Actor->Destroy(); Flashes.RemoveAt(i); continue; }
-		F.Actor->SetActorScale3D(FVector(FMath::Sin(F.Age / 0.22f * PI) * Tuning.BlastRadius / 50));
+		F.Actor->SetActorScale3D(FVector(FMath::Sin(F.Age / 0.22f * PI) * Tuning.BlastRadius / 110));
 	}
+}
+
+void ASmashPawn::BlastAt(const FVector& Entry, const FVector& Deep, const FVector& Dir, float Size)
+{
+	for (ATower* X : Towers) { X->Thaw(FBox::BuildAABB(Deep, FVector(Tuning.BlastRadius * 2))); }
+	for (ATower* X : Towers)
+	{
+		if (!Deep.Equals(Entry, 160)) { X->Blast(Entry + Dir * 50, Dir, 1, 0.5f); }
+		X->Blast(Deep, Dir, 1, Size);
+	}
+}
+
+/** 部材が外れた所から土煙を出す。地面に近いほど、街路へ向かって横へ広がる */
+void ASmashPawn::UpdateDust(float Dt)
+{
+	for (ATower* X : Towers)
+	{
+		const int32 N = X->DustAt.Num();
+		if (N == 0) { continue; }
+		const FVector Base = X->GetActorLocation();
+		const int32 Num = Tuning.Dust > 0 ? FMath::Min(7, FMath::FloorToInt32(N * 0.17f + FMath::FRand())) : 0;
+		for (int32 k = 0; k < Num; ++k)
+		{
+			const FVector P = X->DustAt[FMath::RandHelper(N)];
+			if (P.Z < -5000) { continue; }
+			const double Low = FMath::Clamp(1 - (P.Z - Base.Z) / 2500, 0.0, 1.0);
+			const FVector Out = ((P - Base).GetSafeNormal2D() + FMath::VRand().GetSafeNormal2D() * 0.6).GetSafeNormal2D();
+			Dust.Add(P + Out * 150, Out * FMath::FRandRange(250.f, 600.f) * (1 + Low * 2.2) + FVector(0, 0, FMath::FRandRange(20.f, 160.f)), 700, FMath::FRandRange(1300.f, 2400.f) * (1 + Low * 0.5), 6.5f + 3 * Low, 0.8f * Tuning.Dust);
+		}
+		X->DustAt.Reset();
+	}
+	Dust.Tick(Dt, GetActorLocation(), GetActorRotation());
 }
 
 int32 ASmashPawn::NumBusy() const
@@ -481,7 +525,7 @@ void ASmashPawn::AutoTest(float Dt)
 	{
 		int32 Light = 0, Moving = 0;
 		for (ATower* X : Towers) { Light += X->IsLight(); Moving += X->NumMoving(); }
-		UE_LOGF(LogTemp, Display, "SMASH sec %.0f avg=%.1f max=%.0f game=%.1f busy=%d light=%d moving=%d slow=%.1f turn=%.1f move=%.0f", AutoTime, SecSum / SecCount * 1000, SecMax * 1000, SecGame / SecCount, NumBusy(), Light, Moving, Slow, SecTurn, SecMove);
+		UE_LOGF(LogTemp, Display, "SMASH sec %.0f avg=%.1f max=%.0f game=%.1f busy=%d light=%d moving=%d slow=%.1f turn=%.1f move=%.0f gpu=%.1f dust=%d", AutoTime, SecSum / SecCount * 1000, SecMax * 1000, SecGame / SecCount, NumBusy(), Light, Moving, Slow, SecTurn, SecMove, FPlatformTime::ToMilliseconds(RHIGetGPUFrameCycles()), Dust.Num());
 		SecTurn = SecMove = 0;
 		SecSum = SecMax = 0; SecCount = 0; SecGame = 0;
 	}
@@ -585,6 +629,11 @@ void ASmashPawn::SetMode(EMode NewMode)
 void ASmashPawn::Explode(const FVector& P)
 {
 	Flashes.Add({ SpawnShape(TEXT("/Engine/BasicShapes/Sphere.Sphere"), P, FVector(1), FLinearColor(1, 0.55f, 0.1f), false) });
+	for (int32 i = 0; i < 12 && Tuning.Dust > 0; ++i)
+	{
+		const FVector V = FMath::VRand();
+		Dust.Add(P + V * 300, V * FMath::FRandRange(700.f, 1900.f) + FVector(0, 0, 250), 600, FMath::FRandRange(900.f, 1700.f), 4.5f, 0.85f * Tuning.Dust, 0.6f); // 爆発の煙は少し暗い
+	}
 	const float Near = FMath::Clamp(9000.f / (float)FMath::Max(1.0, FVector::Dist(P, GetActorLocation())), 0.25f, 1.f);
 	Shake = FMath::Min(1.5f, Shake + Near);
 	Sound->Boom(Tuning.Volume * Near);
@@ -890,4 +939,5 @@ void ASmashPawn::Tick(float Dt)
 	Sound->Update(Real, FMath::GetMappedRangeValueClamped(FVector2f(0.2f, 1), FVector2f(0.5f, 1), Slow));
 
 	if (Mode == EMode::Orbit) { TickOrbit(PC, Real); } else { TickHeli(PC, Real); }
+	UpdateDust(Dt);
 }
