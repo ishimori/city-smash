@@ -138,6 +138,12 @@ void ATower::LightTopple(int32 Storey, const FVector2D& Edge, const FVector2D& D
 
 double ATower::StandTop() const
 {
+	if (Type->IsMark())
+	{
+		double Z = 0;
+		for (const FElement& E : Elements) { if (E.bStanding && E.Kind != EKind::Foundation) { Z = FMath::Max(Z, E.Center.Z + E.Half.Z); } }
+		return GetActorLocation().Z + Z;
+	}
 	int32 Top = -1;
 	for (const FElement& E : Elements) { if (E.bStanding && E.Kind == EKind::Slab) { Top = FMath::Max(Top, E.Storey); } }
 	return GetActorLocation().Z + (Top + 1) * StoreyH;
@@ -149,7 +155,7 @@ void ATower::StandBoxes(TArray<FBox>& Out, double Margin) const
 	const double Top = StandTop();
 	for (int32 S = 0, E = 0; S < Type->Floors; S = E)
 	{
-		while (E < Type->Floors && Type->Inset(E) == Type->Inset(S)) { ++E; }
+		while (E < Type->Floors && Type->Half(E) == Type->Half(S)) { ++E; }
 		if (O.Z + S * StoreyH + 1 > Top) { break; }
 		const FVector H(Type->Half(S) + FVector2D(Margin, Margin), 0);
 		Out.Add(FBox(O - H + FVector(0, 0, S * StoreyH), FVector(O.X + H.X, O.Y + H.Y, FMath::Min(Top, O.Z + E * StoreyH))));
@@ -189,7 +195,7 @@ void ATower::StepLight(double Dt)
 		TArray<FBox> Boxes; T->StandBoxes(Boxes, 30);
 		for (const FBox& B : Boxes) { Walls.Add({ B }); }
 	}
-	TArray<FBox> Mine; StandBoxes(Mine, 0);
+	TArray<FBox> Mine; if (!Type->IsMark()) { StandBoxes(Mine, 0); }
 	const double Stump = StandTop();
 	int32 StumpHits = 0;
 
@@ -200,6 +206,7 @@ void ATower::StepLight(double Dt)
 		FChunk& C = Chunks[c];
 		const TArray<int32>& List = Members[c];
 		if (List.Num() == 0 || C.bRest) { continue; }
+		if (C.Roll >= 0) { bMoving = true; StepRoll(c, List, Dt); continue; }
 		bMoving = true;
 		C.Age += Dt;
 
@@ -218,7 +225,7 @@ void ATower::StepLight(double Dt)
 			C.Rot = (Turn * C.Rot).GetNormalized();
 			C.Pos = C.Hinge + Turn.RotateVector(R);
 			C.Vel = C.W ^ (C.Pos - C.Hinge);
-			if (C.Rot.GetUpVector().Z < 0.86) { C.bHinge = false; }
+			if (C.Rot.GetUpVector().Z < (C.bLong ? 0.3 : 0.86)) { C.bHinge = false; }
 		}
 		else
 		{

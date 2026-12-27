@@ -4,7 +4,10 @@
 /** 1回分の街の並び。同じ番号からは、いつも同じ街ができる。番号0は、毎回変えるようにする前の街（重さの記録を比べるため） */
 struct FLayout
 {
-	static constexpr int32 Park = -1, Water = -2, Themes = 8;
+	static constexpr int32 Park = -1, Water = -2, Taken = -3, Themes = 8; // Taken=となりの目玉の建物が使っている敷地
+	static constexpr int32 FirstMark = 15; // 目玉の建物の型は、この番号から街の種類の順に並ぶ（ASmashPawn::MakeTypes）
+	/** 目玉の建物が、右どなりの敷地も使うか */
+	static bool IsWide(int32 T) { return T == FirstMark + 3 || T == FirstMark + 4 || T == FirstMark + 7; }
 	TArray<int32> Type;   // 敷地ごとのビルの型（Park なら公園、Water なら運河）
 	TArray<int32> Shade;  // 敷地ごとの壁の色（0〜18。素材の make_material.py と対応）
 	const TCHAR* Name = TEXT("");

@@ -103,6 +103,23 @@ FLayout FLayout::Make(int32 No)
 		}
 		L.Shade[i] = Colors[Lay.RandHelper(Colors.Num())];
 	}
+
+	// 目玉の建物。見始める画面の真ん中あたりに置き、手前（坂の上の側）は公園か低い建物にして隠れないようにする
+	const int32 Mark = FirstMark + K, Wide = IsWide(Mark) ? 2 : 1;
+	int32 R = 5, C = Wide == 2 ? 6 : Lay.RandRange(6, 7);
+	if (K == 3) { R = ParkTop - 1; C = At(R, 8) == Park ? 6 : 4; } // 手前の右どなりまで公園の所
+	if (At(R, C) == Water || K == 5) { R = 4; }
+	if (R * Cols + C == Lone) { C = 13 - C; }
+	for (int32 a = 0; a < Wide; ++a) { At(R, C + a) = a ? Taken : Mark; L.Shade[R * Cols + C + a] = 0; }
+	for (int32 r = R + 1; r < Rows && K != 3; ++r) for (int32 c = C; c <= FMath::Min(Cols - 1, C + Wide); ++c)
+	{
+		const int32 i = r * Cols + c;
+		if (i == Lone || L.Type[i] == Water) { continue; }
+		if (r == R + 1 && c < C + Wide) { L.Type[i] = Park; continue; }
+		static const int32 Small[] = { 6, 12, 13 };
+		for (int32 k = 0; k < 3; ++k) { L.Type[i] = Small[(k + r + c) % 3]; if (!Clash(L.Type, i, L.Type[i])) { break; } }
+		L.Shade[i] = Of.LowColor[Lay.RandHelper(Of.LowColor.Num())];
+	}
 	return L;
 }
 

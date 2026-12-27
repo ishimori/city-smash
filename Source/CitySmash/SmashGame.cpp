@@ -389,7 +389,10 @@ void ASmashPawn::MakeTypes()
 		{ 8, 3, 3, FLinearColor(0.52f, 0.44f, 0.33f), 1, {}, { { EForm::Tank, { -200, 200 }, Tank }, { EForm::Hut, { 300, -250 }, Unit } } },
 		// 14 街で一番大きい、段々の巨大なビル（いつも軽い崩れ方にする。UTowerType::IsHuge）
 		{ 36, 5, 4, FLinearColor(0.57f, 0.50f, 0.40f), 3, { { 17, 1, 0 }, { 28, 1, 1 } }, { { EForm::Hut, { 0, 0 }, FVector(520, 330, 260) } } } };
-	for (const FDesign& D : Designs)
+	TArray<FDesign> All = Designs;
+	check(All.Num() == FLayout::FirstMark);
+	for (int32 k = 0; k < FLayout::Themes; ++k) { FDesign D; D.Mark = k; All.Add(D); }
+	for (const FDesign& D : All)
 	{
 		UTowerType* T = NewObject<UTowerType>(this);
 		T->Make(Tuning, D);
@@ -437,7 +440,7 @@ void ASmashPawn::ResetTower()
 	Dust.Clear();
 	Street.Reset();
 	for (ATower* T : Towers) { T->Destroy(); }
-	Towers.Reset();
+	Towers.Reset(); Star = nullptr;
 	if (bAuto) { int32 Seed = 1; FParse::Value(FCommandLine::Get(), TEXT("-Seed="), Seed); FMath::RandInit(Seed); }
 	Tuning = FTuning();
 	Tuning.Load();
@@ -480,14 +483,16 @@ void ASmashPawn::ResetTower()
 		const int32 i = (k + City::Rows * City::Cols - City::Cols / 2 + 1) % Plan.Num();
 		if (Towers.Num() >= Num) { break; }
 		if (Plan[i] < 0) { continue; } // 公園と運河
-		ATower* T = GetWorld()->SpawnActor<ATower>(Lot(i), FRotator::ZeroRotator);
+		const FVector At = FLayout::IsWide(Plan[i]) ? (Lot(i) + Lot(i + 1)) / 2 : Lot(i);
+		ATower* T = GetWorld()->SpawnActor<ATower>(At, FRotator::ZeroRotator);
+		if (Types[Plan[i]]->IsMark()) { Star = T; }
 		T->Build(Types[Plan[i]], Tuning);
 		T->Paint(Map.Shade[i]);
 		T->SetLit(Lit);
 		if (bShell)
 		{
 			UInstancedStaticMeshComponent* C = Shells[Plan[i]];
-			const int32 n = C->AddInstance(FTransform(Lot(i)), true);
+			const int32 n = C->AddInstance(FTransform(At), true);
 			C->SetCustomDataValue(n, 0, Map.Shade[i], true);
 			C->SetCustomDataValue(n, 1, Lit, true);
 			T->HideBehind(C, n);
@@ -495,14 +500,14 @@ void ASmashPawn::ResetTower()
 		Towers.Add(T);
 		ATower::All.Add(T);
 	}
-	Tower = Towers[0];
+	Tower = Star ? Star.Get() : Towers[0].Get();
 	// 公園（芝と木、ところどころに池）と運河
 	for (AActor* A : Parks) { if (A) { A->Destroy(); } }
 	Parks.Reset();
 	TArray<FVector> Green;
 	for (int32 i = 0; i < Plan.Num(); ++i)
 	{
-		if (Plan[i] >= 0) { continue; }
+		if (Plan[i] >= 0 || Plan[i] == FLayout::Taken) { continue; }
 		const FVector P = Lot(i);
 		const bool bWater = Plan[i] == FLayout::Water;
 		Parks.Add(SpawnShape(TEXT("/Engine/BasicShapes/Cube.Cube"), P + FVector(0, 0, 14), FVector(28.6, 21.8, 0.1), bWater ? FLinearColor(0.05f, 0.30f, 0.45f) : FLinearColor(0.20f, 0.36f, 0.13f), false));
@@ -511,6 +516,14 @@ void ASmashPawn::ResetTower()
 		if (i % 3 == 0) { Parks.Add(SpawnShape(TEXT("/Engine/BasicShapes/Cylinder.Cylinder"), P + FVector(i % 2 ? 250 : -250, 60, 18), FVector(10, 6.5, 0.1), FLinearColor(0.06f, 0.30f, 0.42f), false)); }
 	}
 	Street.SetParks(Green);
+	TArray<FBox2D> Squares;
+	if (Star) for (const FPad& P : Star->Kind().Pads)
+	{
+		const FVector At = Star->GetActorLocation() + P.At;
+		Parks.Add(SpawnShape(P.bRound ? TEXT("/Engine/BasicShapes/Cylinder.Cylinder") : TEXT("/Engine/BasicShapes/Cube.Cube"), At, P.Half / 50, P.Color, false));
+		Squares.Add(FBox2D(FVector2D(At - P.Half), FVector2D(At + P.Half)).ExpandBy(120));
+	}
+	Street.Clear(Squares);
 	LastReleased = 0; Rumble = 0;
 	SeenSnaps = 0; AutoSlowLeft = AutoSlowWait = 0;
 	bTrack = true;
@@ -521,9 +534,15 @@ void ASmashPawn::ResetTower()
 		// 新しい街は、どこに高いビルがあるか見渡せる高さから始める
 		HeliPos = FVector(11000, City::RowY(City::Rows - 1) + 13500, 13500 + (City::Rows - 1) * City::Step);
 		Aim = HeliRot = FRotator(-19, -117, 0); // 日の当たる側が見える向き
+		if (Star)
+		{
+			// 目玉の建物が、画面の真ん中より少し上に見える所から
+			HeliPos = Star->GetActorLocation() + FVector(9800, 19200, 0); HeliPos.Z = 17500;
+			Aim = HeliRot = FRotator(-27, -106, 0); // ヘリと重ならないように、少し左へずらす
+		}
 		HeliVel = FVector::ZeroVector; bMoving = false;
 		static const TCHAR* When[FLayout::Hours] = { TEXT("昼"), TEXT("夕暮れ"), TEXT("夜") };
-		Announce(FString::Printf(TEXT("%s（%s）"), Map.Name, When[Hour]));
+		Announce(FString::Printf(TEXT("%s（%s）"), Map.Name, When[Hour]) + (Star ? FString::Printf(TEXT("\n目玉は %s"), Star->Kind().Name) : FString()));
 	}
 	SeenCity = CityNo;
 	// 建て直した壁の中に閉じ込められないように、ビルの外へ出す
@@ -1064,9 +1083,18 @@ void ASmashPawn::UpdateChain(float Dt, float Real)
 	BannerLeft -= Real;
 	if (Banner && !BannerText.IsEmpty()) { Banner->SetText(FText::FromString(BannerText)); BannerText.Reset(); }
 	if (Banner) { Banner->SetVisibility(BannerLeft > 0 ? EVisibility::HitTestInvisible : EVisibility::Collapsed); }
+	if (Star)
+	{
+		// 目玉の建物が起こす爆発・地響き・水しぶき
+		for (const FVector& P : TArray<FVector>(MoveTemp(Star->Bombs))) { BlastAt(P, P, FVector(0, 0, 1), 1.9f); Explode(P); Explode(P + FVector(0, 0, 500)); }
+		for (const FVector& P : Star->Thuds) { Sound->Play(ESmash::Thud, Tuning.Volume * Loud(P)); Street.Kick(P, 1500, 1500); for (int32 i = 0; i < 9; ++i) { const FVector V = FMath::VRand().GetSafeNormal2D(); Dust.Add(P + V * 500, V * FMath::FRandRange(500.f, 1300.f) + FVector(0, 0, 120), 700, 1900, 5, 0.8f * Tuning.Dust); } }
+		for (const FVector& P : Star->Splashes) { Sound->Play(ESmash::Thud, Tuning.Volume * Loud(P)); for (int32 i = 0; i < 26; ++i) { const FVector V = FMath::VRand().GetSafeNormal2D(); Dust.Add(P + V * FMath::FRandRange(200.f, 900.f), V * FMath::FRandRange(200.f, 900.f) + FVector(0, 0, FMath::FRandRange(900.f, 3400.f)), 450, 1100, 2.6f, 0.95f, 1.6f); } }
+		Star->Bombs.Reset(); Star->Thuds.Reset(); Star->Splashes.Reset();
+	}
 	for (ATower* X : Towers)
 	{
 		if (X->Topples == X->SeenTopples) { continue; }
+		if (X == Star && X->SeenTopples == 0) { X->bShot = true; Announce(X->Kind().Words); UE_LOGF(LogTemp, Display, "SMASH star %ls", X->Kind().Name); }
 		if (X->SeenTopples == 0 && !X->bShot)
 		{
 			// ミサイルを当てていないのに倒れた＝巻き込まれた

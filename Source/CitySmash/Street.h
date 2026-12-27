@@ -20,6 +20,8 @@ public:
 	void Reset();
 	/** 公園の木を植え替える（At=敷地の中心） */
 	void SetParks(const TArray<FVector>& At);
+	/** 目玉の建物の広場と重なる車・木・街灯を隠す（前に隠した物は戻す） */
+	void Clear(const TArray<FBox2D>& Areas);
 	void Kick(const FVector& P, double Radius, double Speed);
 	void Tick(float Dt);
 	/** 車のライトと街灯の明るさ（0=昼は消す） */
@@ -28,7 +30,7 @@ public:
 	int32 Kicked = 0; // 飛んだ数（確認用）
 
 private:
-	struct FThing { int32 Mesh, Index; FVector Half; FTransform Home, Now; FVector Vel = FVector::ZeroVector, Spin = FVector::ZeroVector; float Heavy = 1, Age = 0; bool bMoving = false, bMoved = false; int32 Pool = INDEX_NONE; };
+	struct FThing { int32 Mesh, Index; FVector Half; FTransform Home, Now; FVector Vel = FVector::ZeroVector, Spin = FVector::ZeroVector; float Heavy = 1, Age = 0; bool bMoving = false, bMoved = false; int32 Pool = INDEX_NONE; bool bHidden = false; };
 	int32 AddMesh(AActor* Owner, UStaticMesh* Mesh, bool bShadow);
 	void Put(int32 Mesh, const FVector& Base, double Yaw, const FVector& Half, float Heavy, double Scale = 1);
 	/** 地面に落ちる明かり。飛ばされた物の分は消す */

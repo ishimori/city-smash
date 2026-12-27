@@ -23,7 +23,29 @@ struct FElement
 	EForm Form = EForm::None;
 	int32 Bone = INDEX_NONE; TArray<int32> Shards; TArray<int32> Links;
 	float Damage = 0; bool bStanding = true; bool bReleased = false;
+	// ここから下は、目玉の建物（Landmark.cpp）だけが使う
+	int32 Part = INDEX_NONE;     // どの部品に入っているか
+	TArray<FVector4> Cuts;       // 箱から削り出す面（向きと、中心からの距離）
+	FLinearColor Color = FLinearColor::White;
+	int32 Skin = INDEX_NONE;     // 窓の模様の番号（5=夜に光る面、-1=無地）
 };
+
+/** 目玉の建物の、部品ごとの崩れ方 */
+enum class EAct : uint8 { Drop, Topple, Lean, Roll, Fall, Burst }; // ばらばらに落ちる、長いまま倒れる、根もとから倒れる、転がる、そのまま落ちる、爆発する
+struct FPart
+{
+	EAct Act = EAct::Drop;
+	TArray<int32> On;            // 支えている部品
+	float Need = 0.01f;          // 支えのうち、これだけの割合がなくなると崩れる
+	TArray<int32> Next;          // 崩れると、少し遅れてこの部品も崩れる
+	float Weak = 0.25f;          // 自分の重さのうち、これだけ失うと崩れる
+	FVector Mid = FVector::ZeroVector; // 中心（Topple では足もと）
+	double R = 0;                // 太さや大きさの半径
+	bool bWheel = false;         // 転がるとき、玉ではなく輪
+	double Face = 0;             // 輪の向き。Lean では倒れる向き（度）
+};
+/** 目玉の建物の下に敷く広場 */
+struct FPad { bool bRound; FVector At, Half; FLinearColor Color; };
 
 /** ビルの設計図。From階から上は、四方を InX・InY マスずつ引っ込める（左右対称なので重心は真ん中のまま） */
 struct FDesign
@@ -36,6 +58,7 @@ struct FDesign
 	TArray<FTier> Tiers;
 	TArray<FOnRoof> Roof;
 	bool bCornice = true; // 段の上端に張り出しを付ける
+	int32 Mark = INDEX_NONE; // 目玉の建物の番号（街の種類と同じ）
 };
 
 /** ビルの型。形と壊れ方の元データを1回だけ作り、同じ型のビル全部で使い回す。 */
@@ -47,9 +70,9 @@ public:
 	void Make(const FTuning& InTuning, const FDesign& InDesign);
 	/** S階で引っ込めるマスの数 */
 	FIntPoint Inset(int32 S) const;
-	int32 NumColumns(int32 S = 0) const { const FIntPoint I = Inset(S); return (BaysX - 2 * I.X + 1) * (BaysY - 2 * I.Y + 1); }
+	int32 NumColumns(int32 S = 0) const { if (IsMark()) { return 14; } const FIntPoint I = Inset(S); return (BaysX - 2 * I.X + 1) * (BaysY - 2 * I.Y + 1); }
 	/** S階の、中心から壁までの長さ */
-	FVector2D Half(int32 S) const { const FIntPoint I = Inset(S); return FVector2D(BaysX - 2 * I.X, BaysY - 2 * I.Y) * 250; }
+	FVector2D Half(int32 S) const { if (IsMark()) { return Girth[FMath::Clamp(S, 0, Girth.Num() - 1)]; } const FIntPoint I = Inset(S); return FVector2D(BaysX - 2 * I.X, BaysY - 2 * I.Y) * 250; }
 	FVector2D HalfAt(double Z) const { return Half(FMath::Clamp(FMath::FloorToInt32(Z / 350), 0, Floors - 1)); }
 	TArray<double> Above; // 壊れていないときの、S階から上の重さ
 
@@ -58,13 +81,23 @@ public:
 	UPROPERTY() TObjectPtr<class UStaticMesh> Shell;
 	int32 Floors = 22, BaysX = 4, BaysY = 4;
 	/** 部材が多すぎて、細かい計算では上限を超えるビル */
-	bool IsHuge() const { return Elements.Num() > 1600; }
+	bool IsHuge() const { return Elements.Num() > 1600 || IsMark(); }
+	/** 目玉の建物か */
+	bool IsMark() const { return Parts.Num() > 0; }
+	/** 一番広い所の、中心から壁までの長さ */
+	FVector2D Foot() const { if (!IsMark()) { return FVector2D(BaysX, BaysY) * 250; } FVector2D F(0, 0); for (const FVector2D& W : Girth) { F = FVector2D::Max(F, W); } return F; }
+	TArray<FPart> Parts;
+	TArray<FVector2D> Girth;     // 階ごとの Half
+	TArray<FPad> Pads;
+	const TCHAR* Name = TEXT("");
+	const TCHAR* Words = TEXT(""); // 崩れ始めたときに出す言葉
 	FDesign Design;
 	TArray<FElement> Elements;
 	TArray<FTransform3f> RestCS;
 
 private:
 	void MakeElements();
+	void MakeLandmark(); // Landmark.cpp
 	void MakeCollection(const FTuning& Tuning);
 };
 
@@ -117,6 +150,11 @@ public:
 	/** 窓明かり（0=昼は消えている、1=夜）。崩れ始めると、部屋ごとにばらばらに消える */
 	void SetLit(float Lit);
 	bool HasFallen() const { return bFallen; }
+	/** 横から強く押されて、D の向きへ倒れる */
+	void Knock(const FVector& Hit, const FVector& D);
+	const UTowerType& Kind() const { return *Type; }
+	/** 目玉の建物が起こす爆発・地響き・水しぶき（世界座標）。鳴らしたら空にする */
+	TArray<FVector> Bombs, Thuds, Splashes;
 	/** 固めた破片のうち、範囲に入っているものをまた動けるようにする */
 	void Thaw(const FBox& Area);
 	int32 NumFrozen() const { return Frozen->Num.load(); }
@@ -157,9 +195,19 @@ private:
 	const TArray<FTransform3f>& Poses() const;
 
 	// 軽い崩れ方（TowerLight.cpp）
-	struct FChunk { FVector Pos, Rest = FVector::ZeroVector, Vel = FVector::ZeroVector, W = FVector::ZeroVector, Hinge = FVector::ZeroVector; FQuat Rot = FQuat::Identity; bool bHinge = false, bRest = false; double Still = 0, Age = 0; };
+	struct FChunk {
+		int32 Ride = INDEX_NONE; // 転がる物が、倒れる途中の塔に乗っている間の、塔の塊の番号
+ FVector Pos, Rest = FVector::ZeroVector, Vel = FVector::ZeroVector, W = FVector::ZeroVector, Hinge = FVector::ZeroVector; FQuat Rot = FQuat::Identity; bool bHinge = false, bRest = false; double Still = 0, Age = 0;
+		int32 Roll = INDEX_NONE; double Head = 0, Spin = 0, Speed = 0, Tilt = 0, Trail = 0; bool bLong = false, bWet = false; }; // Roll=転がっている部品の番号
 	struct FBit { FVector Vel = FVector::ZeroVector, Axis = FVector::UpVector; float Spin = 0, Life = 0; uint8 State = 0; FTransform3f From, To; }; // 0=ついている 1=飛ぶ 2=落ち着く 3=止まった
 	void StepLight(double Dt);
+	// 目玉の建物（Landmark.cpp）
+	void StepParts(float Dt);
+	void DropPart(int32 p);
+	void StepRoll(int32 c, const TArray<int32>& List, double Dt);
+	TArray<float> Fuse; TArray<bool> Gone;
+	FVector ShotDir = FVector::ZeroVector;
+	double RolledAt = -9;
 	void StepMelt();
 	void HeatUp(float Dt);
 	struct FMelt { int32 e, s; FTransform3f Rest; float Edge, Drip, Reach, Bump; }; // Edge=外側の度合い Drip=垂れる長さ Reach=広がる遠さ

@@ -41,7 +41,7 @@ if (UV.x > 15)  // 断面：砂利まじりの生のコンクリート
     float fade = saturate(1 - max(fwidth(p).x, fwidth(p).y));
     return float4(Col * (1 + (n - 0.5) * 0.35 * fade), 0);
 }
-if (UV.x < -1) return float4(Col, 0); // 床・柱など
+if (UV.x < -1 || UV.x > 9.5) return float4(Col, 0); // 床・柱など。10〜11は、目玉の建物の夜に光る面
 // 外壁の板。整数部が模様の番号：0=事務所 1=れんが 2=ガラス 3=縦の柱 4=1階の店
 int st = (int)floor((UV.x + 0.5) / 2);
 float x = UV.x - st * 2, y = UV.y;
@@ -134,6 +134,7 @@ return float4(c, saturate(max(Char * smoothstep(0.5, 1.3, a), t * 3)));
     assert L.connect_material_property(skin, '', MP.MP_BASE_COLOR)
     # 窓明かり。Lit=つける度合い（0=昼、1=夜）。減らすと、部屋ごとにばらばらに消える
     lamps = '''
+if (Lit > 0.001 && UV.x > 9.5 && UV.x < 15) return Col * Lit * 1.5; // 目玉の建物の光る面
 if (Lit <= 0.001 || Glass <= 0.001) return 0;
 int st = (int)floor((UV.x + 0.5) / 2);
 float n = st == 2 ? 4 : st == 1 || st == 4 ? 2 : 3;
@@ -146,8 +147,8 @@ return c * on * Glass * (0.45 + 0.85 * frac(h * 131.7)) * (st == 4 ? 1.5 : 1);
 '''
     power = node(unreal.MaterialExpressionAdd)
     link(node(unreal.MaterialExpressionPerInstanceCustomData, data_index=1, const_default_value=0.0), power, 'A'); link(cpd('Lit', 7), power, 'B')
-    rooms = node(unreal.MaterialExpressionCustom, code=lamps, output_type=unreal.CustomMaterialOutputType.CMOT_FLOAT3, inputs=[pin(n) for n in ('UV', 'Rnd', 'Lit', 'Glass')])
-    link(uv, rooms, 'UV'); link(vc, rooms, 'Rnd', 'A'); link(power, rooms, 'Lit'); link(glass, rooms, 'Glass')
+    rooms = node(unreal.MaterialExpressionCustom, code=lamps, output_type=unreal.CustomMaterialOutputType.CMOT_FLOAT3, inputs=[pin(n) for n in ('UV', 'Rnd', 'Lit', 'Glass', 'Col')])
+    link(vc, rooms, 'Col'); link(uv, rooms, 'UV'); link(vc, rooms, 'Rnd', 'A'); link(power, rooms, 'Lit'); link(glass, rooms, 'Glass')
     shine = node(unreal.MaterialExpressionAdd); link(glow, shine, 'A'); link(rooms, shine, 'B')
     assert L.connect_material_property(shine, '', MP.MP_EMISSIVE_COLOR)
     assert L.connect_material_property(mix(0.9, 0.14), '', MP.MP_ROUGHNESS)

@@ -235,6 +235,21 @@ void FStreet::SetParks(const TArray<FVector>& At)
 	}
 }
 
+void FStreet::Clear(const TArray<FBox2D>& Areas)
+{
+	for (FThing& T : Things)
+	{
+		bool bHide = false;
+		for (const FBox2D& A : Areas) { bHide |= A.IsInside(FVector2D(T.Home.GetLocation())); }
+		if (!bHide && !T.bHidden) { continue; }
+		T.bHidden = bHide;
+		T.Now = T.Home;
+		if (bHide) { T.Now.SetLocation(FVector(0, 0, -50000)); }
+		SetPool(T, !bHide);
+		if (Meshes[T.Mesh].IsValid()) { Meshes[T.Mesh]->UpdateInstanceTransform(T.Index, T.Now, true, true, true); }
+	}
+}
+
 void FStreet::Kick(const FVector& P, double Radius, double Speed)
 {
 	for (int32 i = 0; i < Things.Num(); ++i)
