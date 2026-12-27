@@ -26,15 +26,19 @@ public:
 private:
 	struct FMissile { TObjectPtr<AActor> Actor; FVector Pos, Vel; float Life = 0; };
 	void ResetTower();
+	void MakeTypes();
+	/** 街じゅうのビルのうち、線分が最初に当たる位置 */
+	bool Trace(const FVector& A, const FVector& B, float& OutT, bool bStandingOnly = false, ATower** Which = nullptr) const;
 	void Fire(const FVector& From, const FVector& Dir);
 	void UpdateMissiles(float Dt);
 	void AutoTest(float Dt);
+	void UpdateChain(float Dt, float Real);
 	void MakeHeli();
 	enum class EMode : uint8 { Mouse, Orbit, Keys };
 	void SetMode(EMode NewMode);
 	bool Cursor(APlayerController* PC, FVector2D& Out) const;
 	/** 視線が指している場所。建物なら true */
-	bool Pick(const FVector& From, const FVector& Dir, FVector& Out) const;
+	bool Pick(const FVector& From, const FVector& Dir, FVector& Out, ATower** Which = nullptr) const;
 	void FireAt(const FVector& Target, const FVector& Look);
 	/** それぞれの操作から、ヘリが進みたい速度を決める */
 	FVector SteerByKeys(APlayerController* PC, float Real);
@@ -46,7 +50,10 @@ private:
 	AActor* SpawnShape(const TCHAR* Mesh, const FVector& Pos, const FVector& Scale, const FLinearColor& Color, bool bCollide);
 
 	UPROPERTY() TObjectPtr<class UCameraComponent> Camera;
-	UPROPERTY() TObjectPtr<ATower> Tower;
+	UPROPERTY() TArray<TObjectPtr<ATower>> Towers;
+	UPROPERTY() TObjectPtr<ATower> Tower;              // いま見ているビル（最後に撃ったビル）
+	UPROPERTY() TArray<TObjectPtr<UTowerType>> Types;  // ビルの型。壊れにくさの数値が変わったときだけ作り直す
+	FString TypesKey;
 	UPROPERTY() TObjectPtr<class USmashSound> Sound;
 	UPROPERTY() TObjectPtr<AActor> Heli;
 	UPROPERTY() TObjectPtr<USceneComponent> Rotor;
@@ -71,9 +78,10 @@ private:
 	float Slow = 1;                // 今の時間の進み方（1が普通）
 	float Shake = 0, ShakeTime = 0;
 	float MouseWait = 0; FVector2D AutoMouse = FVector2D::ZeroVector;
+	float ChainTimer = 0; int32 Chain = 0; TSharedPtr<class STextBlock> Banner; float BannerLeft = 0;
 	int32 LastReleased = 0; float CrunchTimer = 0;
 
-	float Yaw = 35, Pitch = -8, Dist = 17000, TYaw = 35, TPitch = -8, TDist = 17000;
+	float Yaw = 65, Pitch = -8, Dist = 17000, TYaw = 65, TPitch = -8, TDist = 17000;
 	bool bPressed = false; float Dragged = 0; FVector2D LastMouse = FVector2D::ZeroVector, PressMouse = FVector2D::ZeroVector;
 
 	// 自動確認用（-Auto="秒,方位,高さ;…" -Keys="秒,キー,値;…" -Shots="秒,秒…" -ShotDir=… -Record）。秒はスローに関係なく実時間
@@ -81,5 +89,6 @@ private:
 	struct FAutoKey { float Time; FKey Key; float Value; };
 	TArray<FAutoKey> AutoKeys;
 	TArray<FAutoShot> AutoFire; TArray<float> AutoShots; FString ShotDir; float AutoTime = 0; bool bAuto = false;
+	double CostGame = 0, CostRender = 0, CostGpu = 0;
 	float FrameMax = 0, FrameSum = 0; int32 FrameCount = 0;
 };

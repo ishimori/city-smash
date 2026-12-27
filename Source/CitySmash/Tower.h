@@ -1,5 +1,6 @@
 #pragma once
 #include "GameFramework/Actor.h"
+#include <atomic>
 #include "Tower.generated.h"
 
 class UGeometryCollection;
@@ -10,8 +11,36 @@ struct FTuning
 	int32 Floors = 22;
 	float BlastRadius = 700, ColumnCapacity = 1.3f, FailSpeed = 3, ElementStrength = 1.5e5f, ShardStrength = 6e4f;
 	float BlastSpeed = 1400, MinImpactSpeed = 15, MissileSpeed = 14000, Gravity = 2.5f, CrackSpread = 0.95f, SnapAngle = 24;
-	float HeliSpeed = 5000, HeliClimb = 3000, AimSpeed = 2.3f, SlowRate = 0.2f, Shake = 1, Volume = 0.8f, AutoSlow = 3;
+	float HeliSpeed = 5000, HeliClimb = 3000, AimSpeed = 2.3f, SlowRate = 0.2f, Shake = 1, Volume = 0.8f, AutoSlow = 3, ChainResist = 5, Pierce = 0.6f;
 	void Load();
+};
+
+enum class EKind : uint8 { Foundation, Column, Slab, Panel };
+struct FElement
+{
+	EKind Kind; int32 Storey; FVector Center, Half; float Mass = 0;
+	int32 Bone = INDEX_NONE; TArray<int32> Shards; TArray<int32> Links;
+	float Damage = 0; bool bStanding = true; bool bReleased = false;
+};
+
+/** ビルの型。形と壊れ方の元データを1回だけ作り、同じ型のビル全部で使い回す。 */
+UCLASS()
+class UTowerType : public UObject
+{
+	GENERATED_BODY()
+public:
+	void Make(const FTuning& InTuning, int32 InFloors, int32 InBaysX, int32 InBaysY, const FLinearColor& InWall);
+	int32 NumColumns() const { return (BaysX + 1) * (BaysY + 1); }
+
+	UPROPERTY() TObjectPtr<UGeometryCollection> Collection;
+	int32 Floors = 22, BaysX = 4, BaysY = 4;
+	FLinearColor Wall;
+	TArray<FElement> Elements;
+	TArray<FTransform3f> RestCS;
+
+private:
+	void MakeElements();
+	void MakeCollection(const FTuning& Tuning);
 };
 
 /** 箱の部材（柱・床・外壁）でできたビル。崩れる物理はChaos、柱が支えきれるかの判定は自前。 */
@@ -21,10 +50,10 @@ class ATower : public AActor
 	GENERATED_BODY()
 public:
 	ATower();
-	void Build(const FTuning& InTuning);
+	void Build(UTowerType* InType, const FTuning& InTuning);
 	virtual void Tick(float Dt) override;
 
-	/** 線分が最初に部材へ当たる位置（Tは0〜1） */
+	/** 線分が最初に部材へ当たる位置（Tは0〜1）。座標はどれも世界座標 */
 	bool Trace(const FVector& A, const FVector& B, float& OutT, bool bStandingOnly = false) const;
 	/** これまでに外れた部材の数（崩れる音の大きさに使う） */
 	int32 NumReleased() const;
@@ -32,36 +61,54 @@ public:
 	float StandingRatio() const;
 	/** 倒れる塊が途中で折れた回数 */
 	int32 Snaps = 0;
-	void Blast(const FVector& Center, const FVector& Dir);
-	float Height() const { return Tuning.Floors * 350.f; }
-	FString Status() const;
+	/** 倒れ始めた回数。増えたら、まわりで固まっている破片を動けるように戻す */
+	int32 Topples = 0, SeenTopples = 0;
+	bool bShot = false; // ミサイルが直接当たった
+	void Blast(const FVector& Center, const FVector& Dir, float Push = 1, float Size = 1);
+	/** 向きDirに沿った建物の奥行き */
+	double Depth(const FVector& Dir) const;
+	/** このビルから倒れてきた塊が、隣のビルを押す。耐えきれなくなったら true（隣が倒れ始める） */
+	bool PressOn(ATower& Other, float Dt);
+	/** 次の PressOn で速さを測れるように、今の位置を覚える */
+	void RememberPositions();
+	bool HasFallen() const { return bFallen; }
+	/** 固めた破片のうち、範囲に入っているものをまた動けるようにする */
+	void Thaw(const FBox& Area);
+	int32 NumFrozen() const { return Frozen->Num.load(); }
+	float Height() const { return Type->Floors * 350.f; }
+	void AddStatus(int32& Standing, int32& Free, int32& Active, int32& Total) const;
+	bool IsTouched() const { return bTouched; }
+	/** 確認用：最上階の動いた量・傾き・いまの状態 */
+	FString Top() const;
 
 private:
-	enum class EKind : uint8 { Foundation, Column, Slab, Panel };
-	struct FElement
-	{
-		EKind Kind; int32 Storey; FVector Center, Half; float Mass = 0;
-		int32 Bone = INDEX_NONE; TArray<int32> Shards; TArray<int32> Links;
-		float Damage = 0; bool bStanding = true; bool bReleased = false;
-	};
 	struct FPending { int32 Delay; TFunction<void()> Run; };
 
-	void MakeElements();
-	void MakeCollection();
 	void ReadState();
 	struct FFalling { int32 Bottom, Top; float Angle; };
 	void Solve(float Dt);
 	void SnapFalling();
+	/** 切り離した塊を起こす。隣から崩されたビルでは、眠ったまま宙に残ることがある */
+	void WakeSoon(const TArray<int32>& Upper, const FVector2D& Tip = FVector2D::ZeroVector);
+	/** しばらく止まっている破片や塊を固めて、計算から外す */
+	void Settle();
 	/** Release=つながりから外す部材、Upper=残りから丸ごと切り離す上側の部材 */
 	void Break(const TArray<int32>& Release, const TArray<int32>& Upper);
 
-	UPROPERTY() TObjectPtr<UGeometryCollection> Collection;
+	UPROPERTY() TObjectPtr<UTowerType> Type;
 	UPROPERTY() TObjectPtr<UGeometryCollectionComponent> Comp;
 	FTuning Tuning;
 	TArray<FElement> Elements;
-	TArray<FTransform3f> RestCS;
 	TArray<FPending> Pending;
 	TArray<FFalling> Falling;
 	float SolveTimer = 0;
 	bool bTouched = false;
+	bool bFallen = false;          // 一部でも倒れ始めた
+	bool bShoved = false;          // 隣に押されて倒れた
+	float Load = 0;                // 隣から受けた力の積み重ね
+	float WakeTimer = 0, SettleTimer = 0, Age = 0, LastBreak = 0;
+	// 物理の計算側だけが触る（Num は表示用）
+	struct FFrozen { TMap<int32, int32> Still; TSet<int32> Bones; std::atomic<int32> Num = 0; };
+	TSharedPtr<FFrozen, ESPMode::ThreadSafe> Frozen = MakeShared<FFrozen, ESPMode::ThreadSafe>();
+	TArray<FVector3f> LastPos;
 };

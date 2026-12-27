@@ -19,12 +19,15 @@
 #include "Misc/CommandLine.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Parse.h"
+#include "DynamicRHI.h"
+#include "RenderTimer.h"
+#include "RHIStats.h"
 #include "Styling/CoreStyle.h"
 #include "UnrealClient.h"
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/Text/STextBlock.h"
 
-static const FVector Focus(0, 0, 3700);
+static constexpr float Spacing = 3500; // ビルの間隔（隣の壁まで約14m）
 
 ASmashGameMode::ASmashGameMode() { DefaultPawnClass = ASmashPawn::StaticClass(); }
 
@@ -86,7 +89,7 @@ void ASmashPawn::BeginPlay()
 	Super::BeginPlay();
 	Keep.Add(SpawnShape(TEXT("/Engine/BasicShapes/Cube.Cube"), FVector(0, 0, -500), FVector(40000, 40000, 10), FLinearColor(0.30f, 0.36f, 0.30f), true));
 	// 大きさの目安になる広場
-	Keep.Add(SpawnShape(TEXT("/Engine/BasicShapes/Cube.Cube"), FVector(0, 0, -8), FVector(60, 60, 0.2f), FLinearColor(0.42f, 0.42f, 0.42f), false));
+	Keep.Add(SpawnShape(TEXT("/Engine/BasicShapes/Cube.Cube"), FVector(0, 0, -8), FVector(200, 95, 0.2f), FLinearColor(0.42f, 0.42f, 0.42f), false));
 	MakeHeli();
 	ResetTower();
 
@@ -107,6 +110,14 @@ void ASmashPawn::BeginPlay()
 				.ShadowOffset(FVector2D(1, 1))
 				.ColorAndOpacity(FLinearColor(1, 0.25f, 0.1f))
 				.Text(FText::FromString(TEXT("＋")))
+			]);
+		GEngine->GameViewport->AddViewportWidgetContent(
+			SNew(SBox).HAlign(HAlign_Center).VAlign(VAlign_Top).Padding(60).Visibility(EVisibility::HitTestInvisible)
+			[
+				SAssignNew(Banner, STextBlock)
+				.Font(FCoreStyle::GetDefaultFontStyle("Bold", 44))
+				.ColorAndOpacity(FLinearColor(1, 0.55f, 0.1f))
+				.ShadowOffset(FVector2D(2, 2))
 			]);
 	}
 	const TCHAR* Cmd = FCommandLine::Get();
@@ -142,26 +153,75 @@ void ASmashPawn::BeginPlay()
 	UE_LOGF(LogTemp, Display, "SMASH playable %.1fs after launch", FPlatformTime::Seconds() - GStartTime);
 }
 
+void ASmashPawn::MakeTypes()
+{
+	const FString Key = FString::Printf(TEXT("%d %f %f %f"), Tuning.Floors, Tuning.ElementStrength, Tuning.ShardStrength, Tuning.CrackSpread);
+	if (Key == TypesKey) { return; }
+	TypesKey = Key;
+	const double T0 = FPlatformTime::Seconds();
+	Types.Reset();
+	auto Add = [&](int32 Floors, int32 X, int32 Y, const FLinearColor& Wall)
+	{
+		UTowerType* T = NewObject<UTowerType>(this);
+		T->Make(Tuning, Floors, X, Y, Wall);
+		Types.Add(T);
+	};
+	Add(Tuning.Floors, 4, 4, FLinearColor(0.50f, 0.53f, 0.56f)); // 標準
+	Add(30, 3, 3, FLinearColor(0.44f, 0.52f, 0.60f));            // 細くて高い
+	Add(12, 5, 4, FLinearColor(0.60f, 0.50f, 0.42f));            // 低くて広い
+	Add(16, 3, 4, FLinearColor(0.58f, 0.57f, 0.50f));            // 中くらい
+	UE_LOGF(LogTemp, Display, "SMASH types %.2fs", FPlatformTime::Seconds() - T0);
+}
+
 void ASmashPawn::ResetTower()
 {
 	const double T0 = FPlatformTime::Seconds();
 	for (FMissile& M : Missiles) { if (M.Actor) { M.Actor->Destroy(); } }
 	Missiles.Reset();
-	if (Tower) { Tower->Destroy(); }
+	for (ATower* T : Towers) { T->Destroy(); }
+	Towers.Reset();
+	if (bAuto) { int32 Seed = 1; FParse::Value(FCommandLine::Get(), TEXT("-Seed="), Seed); FMath::RandInit(Seed); }
 	Tuning = FTuning();
 	Tuning.Load();
-	Tower = GetWorld()->SpawnActor<ATower>();
-	Tower->Build(Tuning);
+	MakeTypes();
+	// 2列×5棟の1ブロック。手前（y+）が最初にヘリのいる側
+	static const int32 Plan[10] = { 2, 0, 1, 3, 0,   1, 3, 0, 2, 1 };
+	int32 Num = 10;
+	FParse::Value(FCommandLine::Get(), TEXT("-Towers="), Num);
+	for (int32 i = 0; i < 10; ++i)
+	{
+		const int32 Order[10] = { 2, 1, 3, 0, 4, 7, 6, 8, 5, 9 };
+		if (i >= Num) { break; }
+		const int32 k = Order[i];
+		ATower* T = GetWorld()->SpawnActor<ATower>(FVector((k % 5 - 2) * Spacing, k < 5 ? Spacing / 2 : -Spacing / 2, 0), FRotator::ZeroRotator);
+		T->Build(Types[Plan[k]], Tuning);
+		Towers.Add(T);
+	}
+	Tower = Towers[0];
 	LastReleased = 0;
 	SeenSnaps = 0; AutoSlowLeft = AutoSlowWait = 0;
 	bTrack = true;
+	Chain = 0; BannerLeft = 0;
 	// 建て直した壁の中に閉じ込められないように、ビルの外へ出す
-	if (FVector2D(HeliPos).Size() < 2600 && HeliPos.Z < Tower->Height() + 300)
+	for (ATower* T : Towers)
 	{
-		const FVector2D Out = FVector2D(HeliPos).GetSafeNormal() * 2600;
-		HeliPos.X = Out.X; HeliPos.Y = Out.Y; HeliVel = FVector::ZeroVector;
+		if (FVector::DistSquared2D(HeliPos, T->GetActorLocation()) < FMath::Square(2000) && HeliPos.Z < T->Height() + 300)
+		{
+			HeliPos.Z = T->Height() + 1200; HeliVel = FVector::ZeroVector;
+		}
 	}
-	UE_LOGF(LogTemp, Display, "SMASH reset %.2fs", FPlatformTime::Seconds() - T0);
+	UE_LOGF(LogTemp, Display, "SMASH reset towers=%d %.2fs", Towers.Num(), FPlatformTime::Seconds() - T0);
+}
+
+bool ASmashPawn::Trace(const FVector& A, const FVector& B, float& OutT, bool bStandingOnly, ATower** Which) const
+{
+	OutT = 2;
+	for (ATower* X : Towers)
+	{
+		float T;
+		if (X->Trace(A, B, T, bStandingOnly) && T < OutT) { OutT = T; if (Which) { *Which = X; } }
+	}
+	return OutT <= 1;
 }
 
 void ASmashPawn::Fire(const FVector& From, const FVector& Dir)
@@ -183,14 +243,23 @@ void ASmashPawn::UpdateMissiles(float Dt)
 		const FVector Next = M.Pos + M.Vel * Dt;
 		const FVector Dir = M.Vel.GetSafeNormal();
 		float T = 2;
-		bool bHit = Tower && Tower->Trace(M.Pos, Next, T);
+		ATower* Struck = nullptr;
+		bool bHit = Trace(M.Pos, Next, T, false, &Struck);
 		if (!bHit && Next.Z < 0) { bHit = true; T = M.Pos.Z / FMath::Max(1.0, M.Pos.Z - Next.Z); }
 		M.Life += Dt;
 		if (bHit)
 		{
+			if (Struck) { Struck->bShot = true; }
 			const FVector P = FMath::Lerp(M.Pos, Next, (double)T);
-			// 表面ではなく少し中へ食い込んだ所で爆発させる
-			if (Tower) { Tower->Blast(P + Dir * 150, Dir); }
+			// 入口に穴を開け、奥まで食い込んだ所で大きく爆発させる。奥の柱が先になくなるので、撃った向きへ倒れやすい
+			FVector Deep = P + Dir * (Struck && Struck->StandingRatio() > 0.5f ? FMath::Max(150.0, Struck->Depth(Dir) * Tuning.Pierce) : 150.0);
+			Deep.Z = FMath::Max(Deep.Z, 150.0); // 地面の下では爆発させない
+			for (ATower* X : Towers) { X->Thaw(FBox::BuildAABB(Deep, FVector(Tuning.BlastRadius * 2))); }
+			for (ATower* X : Towers)
+			{
+				if (!Deep.Equals(P, 160)) { X->Blast(P + Dir * 50, Dir, 1, 0.5f); }
+				X->Blast(Deep, Dir);
+			}
 			Explode(P);
 		}
 		if (bHit || M.Life > 6)
@@ -211,6 +280,42 @@ void ASmashPawn::UpdateMissiles(float Dt)
 		if (F.Age > 0.22f) { F.Actor->Destroy(); Flashes.RemoveAt(i); continue; }
 		F.Actor->SetActorScale3D(FVector(FMath::Sin(F.Age / 0.22f * PI) * Tuning.BlastRadius / 50));
 	}
+}
+
+/** 倒れてきた塊が隣のビルを押し、耐えきれなくなったら次が倒れる */
+void ASmashPawn::UpdateChain(float Dt, float Real)
+{
+	BannerLeft -= Real;
+	if (Banner) { Banner->SetVisibility(BannerLeft > 0 ? EVisibility::HitTestInvisible : EVisibility::Collapsed); }
+	for (ATower* X : Towers)
+	{
+		if (X->Topples == X->SeenTopples) { continue; }
+		if (X->SeenTopples == 0 && !X->bShot)
+		{
+			// ミサイルを当てていないのに倒れた＝巻き込まれた
+			++Chain;
+			BannerLeft = 4;
+			if (Banner) { Banner->SetText(FText::FromString(FString::Printf(TEXT("%d 棟 巻き込み！"), Chain))); }
+			if (bTrack) { Tower = X; } // カメラは次に倒れるビルを追う
+			UE_LOGF(LogTemp, Display, "SMASH chain %d", Chain);
+		}
+		X->SeenTopples = X->Topples;
+		// 倒れるビルに載っている、またはもたれている破片が宙に残らないようにする
+		const FBox Area = FBox::BuildAABB(X->GetActorLocation() + FVector(0, 0, X->Height() / 2), FVector(1700, 1700, X->Height() / 2 + 1000));
+		for (ATower* Y : Towers) { Y->Thaw(Area); }
+	}
+	ChainTimer += Dt;
+	if (ChainTimer < 0.08f || Tuning.ChainResist <= 0) { return; }
+	for (ATower* X : Towers)
+	{
+		if (!X->HasFallen()) { continue; }
+		for (ATower* Y : Towers)
+		{
+			if (X != Y && X->PressOn(*Y, ChainTimer)) { Shake = FMath::Min(1.5f, Shake + 0.5f); Sound->Boom(Tuning.Volume * 0.6f); }
+		}
+		X->RememberPositions();
+	}
+	ChainTimer = 0;
 }
 
 void ASmashPawn::AutoTest(float Dt)
@@ -251,8 +356,11 @@ void ASmashPawn::AutoTest(float Dt)
 		{
 			FScreenshotRequest::RequestScreenshot(ShotDir / FString::Printf(TEXT("t%05.1f.png"), AutoShots[i]), true, false);
 			UE_LOGF(LogTemp, Display, "SMASH heli pos=(%.0f,%.0f,%.0f) aim=(%.1f,%.1f) slow=%.2f moving=%d", HeliPos.X, HeliPos.Y, HeliPos.Z, Aim.Pitch, Aim.Yaw, Slow, bMoving);
-			UE_LOGF(LogTemp, Display, "SMASH t=%.1f %ls frame avg=%.1fms max=%.1fms", AutoTime, *Tower->Status(), FrameSum / FMath::Max(1, FrameCount) * 1000, FrameMax * 1000);
-			FrameMax = FrameSum = 0; FrameCount = 0;
+			int32 St = 0, Fr = 0, Ac = 0, To = 0, Touched = 0, Fz = 0;
+			for (ATower* X : Towers) { X->AddStatus(St, Fr, Ac, To); Touched += X->IsTouched(); Fz += X->NumFrozen(); }
+			UE_LOGF(LogTemp, Display, "SMASH t=%.1f touched=%d chain=%d standing=%d/%d released=%d active=%d frozen=%d frame avg=%.1fms max=%.1fms game=%.1f render=%.1f gpu=%.1f", AutoTime, Touched, Chain, St, To, Fr, Ac, Fz, FrameSum / FMath::Max(1, FrameCount) * 1000, FrameMax * 1000, CostGame / FMath::Max(1, FrameCount), CostRender / FMath::Max(1, FrameCount), CostGpu / FMath::Max(1, FrameCount));
+			for (ATower* X : Towers) { if (X->HasFallen()) { UE_LOGF(LogTemp, Display, "SMASH fallen %ls", *X->Top()); } }
+			FrameMax = FrameSum = 0; FrameCount = 0; CostGame = CostRender = CostGpu = 0;
 		}
 	}
 	if (AutoShots.Num() && AutoTime > AutoShots.Last() + 1)
@@ -314,7 +422,7 @@ void ASmashPawn::MakeHeli()
 	Part(TailRotor, TEXT("Cube"), FVector::ZeroVector, FVector(2.4f, 0.08f, 0.25f), Dark);
 
 	const FVector Out = FRotator(0, Yaw, 0).Vector();
-	HeliPos = Out * 13000 + FVector(0, 0, 4300);
+	HeliPos = Out * 16000 + FVector(0, 0, 6500);
 	Aim = HeliRot = FRotator(0, Yaw + 180, 0);
 	Marker = SpawnShape(TEXT("/Engine/BasicShapes/Sphere.Sphere"), FVector::ZeroVector, FVector(1), FLinearColor(0.1f, 0.8f, 1), false);
 	Marker->SetActorHiddenInGame(true);
@@ -380,11 +488,11 @@ bool ASmashPawn::Cursor(APlayerController* PC, FVector2D& Out) const
 	return true;
 }
 
-bool ASmashPawn::Pick(const FVector& From, const FVector& Dir, FVector& Out) const
+bool ASmashPawn::Pick(const FVector& From, const FVector& Dir, FVector& Out, ATower** Which) const
 {
 	float T;
 	Out = From + Dir * 60000;
-	if (Tower && Tower->Trace(From, Out, T)) { Out = FMath::Lerp(From, Out, (double)T); return true; }
+	if (Trace(From, Out, T, false, Which)) { Out = FMath::Lerp(From, Out, (double)T); return true; }
 	if (Dir.Z < -0.001) { Out = From + Dir * FMath::Min(60000.0, From.Z / -Dir.Z); }
 	return false;
 }
@@ -446,7 +554,8 @@ FVector ASmashPawn::SteerByMouse(APlayerController* PC, float Real)
 		bPressed = false;
 		if (Dragged <= 8 && PC->DeprojectScreenPositionToWorld(PressMouse.X, PressMouse.Y, From, Dir))
 		{
-			if (Pick(From, Dir, Target)) { bTrack = true; }
+			ATower* Which = nullptr;
+			if (Pick(From, Dir, Target, &Which)) { bTrack = true; Tower = Which; }
 			FireAt(Target, Dir);
 		}
 	}
@@ -480,9 +589,10 @@ FVector ASmashPawn::SteerByMouse(APlayerController* PC, float Real)
 		// 行く手に立っているビルがあれば、近い側から回り込む
 		float T;
 		const FVector Ahead = Want.GetSafeNormal2D() * 3200;
-		if (Tower && Tower->Trace(HeliPos, HeliPos + Ahead, T, true))
+		ATower* Block = nullptr;
+		if (Trace(HeliPos, HeliPos + Ahead, T, true, &Block))
 		{
-			const FVector Radial = (HeliPos - Tower->GetActorLocation()).GetSafeNormal2D();
+			const FVector Radial = (HeliPos - Block->GetActorLocation()).GetSafeNormal2D();
 			const bool bDestNear = FVector::DistSquared2D(Dest, HeliPos) < FMath::Square(3200.0 * T);
 			if ((Want | Radial) < 0 && !bDestNear)
 			{
@@ -498,7 +608,7 @@ FVector ASmashPawn::SteerByMouse(APlayerController* PC, float Real)
 	{
 		// ビルが低くなるにつれて、見る高さも下げる
 		const float Ratio = Tower->StandingRatio();
-		const FVector Look = Tower->GetActorLocation() + FVector(0, 0, FMath::Lerp(500.0, Focus.Z, (double)Ratio));
+		const FVector Look = Tower->GetActorLocation() + FVector(0, 0, FMath::Lerp(500.0, Tower->Height() * 0.48, (double)Ratio));
 		FRotator To = (Look - (HeliPos + FVector(0, 0, 1200))).Rotation();
 		To.Pitch = FMath::Clamp(To.Pitch, -75.0, 30.0);
 		Aim = FMath::RInterpTo(Aim, To, Real, 2.2f);
@@ -518,7 +628,7 @@ void ASmashPawn::TickHeli(APlayerController* PC, float Real)
 	// 立っている建物にはぶつかって跳ね返る。崩れた破片は気にせず飛べる
 	const FVector Step = HeliVel * HeliDt;
 	float T;
-	if (Tower && Step.Size() > 0.1 && Tower->Trace(HeliPos, HeliPos + Step + Step.GetSafeNormal() * 700, T, true)) { HeliVel *= -0.35f; }
+	if (Step.Size() > 0.1 && Trace(HeliPos, HeliPos + Step + Step.GetSafeNormal() * 700, T, true)) { HeliVel *= -0.35f; }
 	else { HeliPos += Step; }
 	HeliPos.Z = FMath::Clamp(HeliPos.Z, 350.0, 20000.0);
 	const FVector2D Far = FVector2D(HeliPos).GetClampedToMaxSize(60000);
@@ -537,7 +647,7 @@ void ASmashPawn::TickHeli(APlayerController* PC, float Real)
 	const float Back = Mode == EMode::Keys ? 3600 : HeliDist;
 	const FVector Pivot = HeliPos + Up * (Mode == EMode::Keys ? 900 : 0.27f * Back);
 	FVector Cam = Pivot - Look * Back;
-	if (Tower && Tower->Trace(Pivot, Cam, T, true)) { Cam = FMath::Lerp(Pivot, Cam, FMath::Max(0.05, T - 0.08)); }
+	if (Trace(Pivot, Cam, T, true)) { Cam = FMath::Lerp(Pivot, Cam, FMath::Max(0.05, T - 0.08)); }
 	Cam.Z = FMath::Max(Cam.Z, 80.0);
 
 	PlaceCamera(Cam, Aim, Real);
@@ -584,9 +694,10 @@ void ASmashPawn::TickOrbit(APlayerController* PC, float Real)
 	const float K = 1 - FMath::Exp(-14 * Real);
 	Yaw += (TYaw - Yaw) * K; Pitch += (TPitch - Pitch) * K; Dist += (TDist - Dist) * K;
 	const FRotator R(Pitch, Yaw + 180, 0);
-	FVector P = Focus - R.Vector() * Dist;
+	const FVector Center = Tower->GetActorLocation() + FVector(0, 0, Tower->Height() * 0.48);
+	FVector P = Center - R.Vector() * Dist;
 	P.Z = FMath::Max(P.Z, 150.0);
-	PlaceCamera(P, (Focus - P).Rotation(), Real);
+	PlaceCamera(P, (Center - P).Rotation(), Real);
 }
 
 void ASmashPawn::Tick(float Dt)
@@ -594,6 +705,7 @@ void ASmashPawn::Tick(float Dt)
 	Super::Tick(Dt);
 	const float Real = FApp::GetDeltaTime();
 	FrameMax = FMath::Max(FrameMax, Real); FrameSum += Real; ++FrameCount;
+	CostGame += FPlatformTime::ToMilliseconds(GGameThreadTime); CostRender += FPlatformTime::ToMilliseconds(GRenderThreadTime); CostGpu += FPlatformTime::ToMilliseconds(RHIGetGPUFrameCycles());
 	if (bAuto && Real > 0.05f) { UE_LOGF(LogTemp, Display, "SMASH slow frame %.0fms at t=%.2f", Real * 1000, AutoTime); }
 	APlayerController* PC = Cast<APlayerController>(GetController());
 	if (PC)
@@ -604,9 +716,11 @@ void ASmashPawn::Tick(float Dt)
 	}
 	// 倒れるビルが空中で折れた瞬間に、自動で少しの間スローにする
 	AutoSlowLeft -= Real; AutoSlowWait -= Real;
-	if (Tower->Snaps > SeenSnaps)
+	int32 Snaps = 0, Now = 0;
+	for (ATower* X : Towers) { Snaps += X->Snaps; Now += X->NumReleased(); }
+	if (Snaps > SeenSnaps)
 	{
-		SeenSnaps = Tower->Snaps;
+		SeenSnaps = Snaps;
 		if (AutoSlowWait <= 0) { AutoSlowLeft = Tuning.AutoSlow; AutoSlowWait = Tuning.AutoSlow + 6; }
 	}
 	const float WantSlow = AutoSlowLeft > 0 || (PC && PC->IsInputKeyDown(EKeys::SpaceBar)) ? Tuning.SlowRate : 1;
@@ -615,15 +729,16 @@ void ASmashPawn::Tick(float Dt)
 
 	if (bAuto) { AutoTest(Real); }
 	UpdateMissiles(Dt);
+	UpdateChain(Dt, Real);
 
 	// 部材が外れた数に合わせて、崩れる音を重ねる
 	CrunchTimer += Dt;
 	if (CrunchTimer > 0.14f)
 	{
 		CrunchTimer = 0;
-		const int32 Now = Tower->NumReleased(), New = Now - LastReleased;
+		const int32 New = Now - LastReleased;
 		LastReleased = Now;
-		const float Near = FMath::Clamp(9000.f / (float)FMath::Max(1.0, FVector::Dist(Focus, GetActorLocation())), 0.25f, 1.f);
+		const float Near = FMath::Clamp(9000.f / (float)FMath::Max(1.0, FVector::Dist(Tower->GetActorLocation(), GetActorLocation())), 0.25f, 1.f);
 		if (New >= 4) { Sound->Crunch(Tuning.Volume * Near * FMath::Clamp(FMath::Sqrt(New / 60.f), 0.15f, 0.9f)); }
 	}
 	Sound->Update(Real, FMath::GetMappedRangeValueClamped(FVector2f(0.2f, 1), FVector2f(0.5f, 1), Slow));
