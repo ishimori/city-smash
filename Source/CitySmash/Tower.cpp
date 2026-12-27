@@ -980,6 +980,7 @@ void ATower::Tick(float Dt)
 	// 破片などがぶつかって部材が外れたビルは、柱の計算を始める
 	WakeTimer += Dt;
 	Age += Dt; SettleTimer += Dt;
+	if (bMelt) { HeatUp(Dt); }
 	if (Lit > 0 && (bFallen || bMelt || LostKg > FullMass() * 0.04)) { SetLit(FMath::Max(0.f, Lit - Dt / 2.5f)); } // 停電
 	if (bLight) { StepLight(Dt); }
 	else if (bTouched && SettleTimer > (Frozen->Moving.load() > 1500 ? 0.12f : 0.25f) && !FParse::Param(FCommandLine::Get(), TEXT("NoSettle"))) { SettleTimer = 0; Settle(); }
