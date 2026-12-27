@@ -89,6 +89,8 @@ ASmashPawn::ASmashPawn()
 	Camera->PostProcessSettings.AutoExposureApplyPhysicalCameraExposure = false;
 	Camera->PostProcessSettings.bOverride_AutoExposureBias = true;
 	Camera->PostProcessSettings.AutoExposureBias = 0;
+	Camera->PostProcessSettings.bOverride_MotionBlurAmount = true; // 動きのぼかしは酔いやすいので切る
+	Camera->PostProcessSettings.MotionBlurAmount = 0;
 }
 
 AActor* ASmashPawn::SpawnShape(const TCHAR* Mesh, const FVector& Pos, const FVector& Scale, const FLinearColor& Color, bool bCollide)
@@ -406,7 +408,7 @@ void ASmashPawn::UpdateChain(float Dt, float Real)
 			++Chain;
 			BannerLeft = 4;
 			if (Banner) { Banner->SetText(FText::FromString(FString::Printf(TEXT("%d 棟 巻き込み！"), Chain))); }
-			if (bTrack) { Tower = X; } // カメラは次に倒れるビルを追う
+			if (Tuning.CameraFollow > 0 && bTrack) { Tower = X; } // カメラは次に倒れるビルを追う
 			UE_LOGF(LogTemp, Display, "SMASH chain %d", Chain);
 		}
 		X->SeenTopples = X->Topples;
@@ -479,7 +481,8 @@ void ASmashPawn::AutoTest(float Dt)
 	{
 		int32 Light = 0, Moving = 0;
 		for (ATower* X : Towers) { Light += X->IsLight(); Moving += X->NumMoving(); }
-		UE_LOGF(LogTemp, Display, "SMASH sec %.0f avg=%.1f max=%.0f game=%.1f busy=%d light=%d moving=%d slow=%.1f", AutoTime, SecSum / SecCount * 1000, SecMax * 1000, SecGame / SecCount, NumBusy(), Light, Moving, Slow);
+		UE_LOGF(LogTemp, Display, "SMASH sec %.0f avg=%.1f max=%.0f game=%.1f busy=%d light=%d moving=%d slow=%.1f turn=%.1f move=%.0f", AutoTime, SecSum / SecCount * 1000, SecMax * 1000, SecGame / SecCount, NumBusy(), Light, Moving, Slow, SecTurn, SecMove);
+		SecTurn = SecMove = 0;
 		SecSum = SecMax = 0; SecCount = 0; SecGame = 0;
 	}
 	if (AutoShots.Num() && AutoTime > AutoShots.Last() + 1)
@@ -596,6 +599,8 @@ void ASmashPawn::PlaceCamera(const FVector& P, FRotator R, float Real)
 	R.Yaw += FMath::PerlinNoise1D(ShakeTime + 100.3f) * A;
 	R.Roll += FMath::PerlinNoise1D(ShakeTime + 200.7f) * A;
 	SetActorLocationAndRotation(P, R);
+	SecTurn += FMath::RadiansToDegrees(R.Quaternion().AngularDistance(LastCamRot.Quaternion())); SecMove += FVector::Dist(P, LastCamPos);
+	LastCamRot = R; LastCamPos = P;
 }
 
 bool ASmashPawn::Cursor(APlayerController* PC, FVector2D& Out) const
@@ -723,7 +728,7 @@ FVector ASmashPawn::SteerByMouse(APlayerController* PC, float Real)
 	}
 	Marker->SetActorHiddenInGame(!bMoving);
 
-	if (bTrack && Tower)
+	if (Tuning.CameraFollow > 0 && bTrack && Tower)
 	{
 		// ビルが低くなるにつれて、見る高さも下げる
 		const float Ratio = Tower->StandingRatio();
@@ -750,7 +755,7 @@ void ASmashPawn::TickHeli(APlayerController* PC, float Real)
 		Escape += D.GetSafeNormal2D() * Near * 5000;
 		if (D.Z < 4500) { Escape.Z += Near * 5000; }
 	}
-	Escape = Escape.GetClampedToMaxSize(Tuning.HeliSpeed);
+	Escape = Escape.GetClampedToMaxSize(Tuning.EscapeSpeed);
 	const FRotator Flat(0, Aim.Yaw, 0);
 	const FVector Fwd = Flat.Vector(), Side = FRotationMatrix(Flat).GetScaledAxis(EAxis::Y);
 	HeliVel += (Want + Escape - HeliVel) * (1 - FMath::Exp(-2.6f * HeliDt));
@@ -777,13 +782,19 @@ void ASmashPawn::TickHeli(APlayerController* PC, float Real)
 	const float Back = Mode == EMode::Keys ? 3600 : HeliDist;
 	const FVector Pivot = HeliPos + Up * (Mode == EMode::Keys ? 900 : 0.27f * Back);
 	FVector Cam = Pivot - Look * Back;
-	if (Trace(Pivot, Cam, T, true)) { Cam = FMath::Lerp(Pivot, Cam, FMath::Max(0.05, T - 0.08)); }
+	// 後ろにビルがあれば寄る。急に寄ったり離れたりすると酔うので、なめらかに変える
+	const float Pull = Trace(Pivot, Cam, T, true) ? FMath::Max(0.05f, T - 0.08f) : 1;
+	CamPull = FMath::FInterpTo(CamPull, Pull, Real, Pull < CamPull ? 6.f : 1.2f);
+	Cam = FMath::Lerp(Pivot, Cam, (double)CamPull);
 	Cam.Z = FMath::Max(Cam.Z, City::Surface(Cam.Y) + 80);
+	double Lift = 0;
 	for (ATower* X : Towers)
 	{
 		// 瓦礫の山の中にカメラを入れない
-		if (X->HasFallen() && FVector::DistSquared2D(Cam, X->GetActorLocation()) < FMath::Square(2300.0)) { Cam.Z = FMath::Max(Cam.Z, X->GetActorLocation().Z + 2200); }
+		if (X->HasFallen() && FVector::DistSquared2D(Cam, X->GetActorLocation()) < FMath::Square(2300.0)) { Lift = FMath::Max(Lift, X->GetActorLocation().Z + 2200 - Cam.Z); }
 	}
+	CamLift = FMath::FInterpTo(CamLift, Lift, Real, 1.5);
+	Cam.Z += CamLift;
 
 	PlaceCamera(Cam, Aim, Real);
 }

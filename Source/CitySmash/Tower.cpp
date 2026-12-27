@@ -151,6 +151,8 @@ void FTuning::Load()
 	Get(TEXT("AimSpeed"), AimSpeed);
 	Get(TEXT("SlowRate"), SlowRate); SlowRate = FMath::Clamp(SlowRate, 0.02f, 1.f);
 	Get(TEXT("Shake"), Shake);
+	Get(TEXT("CameraFollow"), CameraFollow);
+	Get(TEXT("EscapeSpeed"), EscapeSpeed);
 	Get(TEXT("Volume"), Volume);
 	Get(TEXT("AutoSlow"), AutoSlow);
 	Get(TEXT("ChainResist"), ChainResist);
