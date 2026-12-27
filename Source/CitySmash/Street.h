@@ -32,6 +32,6 @@ private:
 	TArray<TWeakObjectPtr<UInstancedStaticMeshComponent>> Meshes;
 	TArray<FThing> Things;
 	TArray<int32> Moving;
-	static constexpr int32 PerPark = 11, MaxParks = 6;
+	static constexpr int32 PerPark = 11, MaxParks = 24;
 	int32 FirstPark = 0; // 公園用に取ってある木の、最初の番号
 };

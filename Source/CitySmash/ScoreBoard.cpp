@@ -1,5 +1,6 @@
 #include "ScoreBoard.h"
 #include "Tower.h"
+#include "Layout.h"
 #include "Brushes/SlateRoundedBoxBrush.h"
 #include "Engine/Engine.h"
 #include "Engine/GameViewportClient.h"
@@ -24,6 +25,7 @@ void FScoreBoard::Begin(const FString& InSaveFile, bool bInChallenge)
 	{
 		TArray<FString> P; S.ParseIntoArrayWS(P);
 		if (P.Num() >= 2) { Best = FCString::Atoi64(*P[0]); Total = FCString::Atoi64(*P[1]); }
+		for (int32 i = 0; i < Kinds && P.IsValidIndex(i + 2); ++i) { Bests[i] = FCString::Atoi64(*P[i + 2]); } // 種類ごとのベストが無い、前の版の記録も読める
 	}
 	if (!GEngine || !GEngine->GameViewport) { return; }
 	static const FSlateRoundedBoxBrush Plate(FLinearColor::White, 10.f);
@@ -81,8 +83,10 @@ void FScoreBoard::Begin(const FString& InSaveFile, bool bInChallenge)
 		]);
 }
 
-void FScoreBoard::Reset()
+void FScoreBoard::Reset(int32 InKind)
 {
+	static_assert(Kinds == FLayout::Themes);
+	Kind = InKind;
 	bDone = false;
 	Weapon = EWeapon::Missile;
 	for (int32 i = 0; i < Arms; ++i) { Left[i] = Arm[i].Max; }
@@ -145,7 +149,7 @@ void FScoreBoard::Tick(float Dt, float Real, const TArray<TObjectPtr<ATower>>& T
 		Timer = 0;
 		double Lost = 0; Down = 0; Full = 0;
 		for (const ATower* T : Towers) { Lost += T->LostMass(); Full += FMath::RoundToInt64(T->FullMass() / 1000); Down += T->LostMass() > T->FullMass() * 0.5; }
-		const int64 Now = FMath::RoundToInt64(Lost / 1000);
+		const int64 Now = FMath::RoundToInt64(Lost / 1000 * (Full > 0 ? Perfect / Full : 1)); // 低い街でも高い街でも、全部崩せば同じ点になる
 		if (Now > Score)
 		{
 			if (GainAge > 1.6f) { Gain = 0; }
@@ -177,8 +181,9 @@ void FScoreBoard::Tick(float Dt, float Real, const TArray<TObjectPtr<ATower>>& T
 void FScoreBoard::Finish()
 {
 	bDone = true; DoneAge = 0; Shown = Score;
-	const bool bNew = Score > Best;
-	const int64 Old = Best;
+	const int64 Old = CityBest(), OldAll = Best;
+	const bool bNew = Score > Old, bNewAll = Kind >= 0 && Score > OldAll;
+	CityBest() = FMath::Max(Old, Score);
 	Best = FMath::Max(Best, Score);
 	const int64 Was = Total;
 	Total += Score;
@@ -189,13 +194,16 @@ void FScoreBoard::Finish()
 		if (Total < A.At && Goal.IsEmpty()) { Goal = TEXT("あと ") + FText::AsNumber(A.At - Total).ToString() + TEXT(" 点で") + A.Name + TEXT("が手に入ります"); }
 	}
 	const bool bGot = !Got.IsEmpty();
-	if (!SaveFile.IsEmpty() && !FFileHelper::SaveStringToFile(FString::Printf(TEXT("%lld %lld\n"), Best, Total), *SaveFile)) { UE_LOGF(LogTemp, Warning, "SMASH score not saved"); }
+	FString Save = FString::Printf(TEXT("%lld %lld"), Best, Total);
+	for (int64 B : Bests) { Save += FString::Printf(TEXT(" %lld"), B); }
+	if (!SaveFile.IsEmpty() && !FFileHelper::SaveStringToFile(Save + TEXT("\n"), *SaveFile)) { UE_LOGF(LogTemp, Warning, "SMASH score not saved"); }
 	UE_LOGF(LogTemp, Display, "SMASH result score=%lld down=%d best=%lld new=%d got=%d total=%lld waited=%.1f city=%lld", Score, Down, Best, bNew, bGot, Total, Waited, Full);
 	if (!ResultText) { return; }
 	ResultText->SetText(Num(Score, TEXT(" 点")));
 	ResultText->SetColorAndOpacity(bNew ? Orange : White);
 	NoteText->SetText(FText::FromString(FString::Printf(TEXT("%ls\n\n壊滅させたビル %d / %d 棟　　これまでの合計 %ls 点\n\n%ls"),
-		*(!bNew ? TEXT("ベスト ") + FText::AsNumber(Best).ToString() + TEXT(" 点") : Old > 0 ? TEXT("新記録！（これまで ") + FText::AsNumber(Old).ToString() + TEXT(" 点）") : FString(TEXT("最初の記録！"))),
+		*((!bNew ? TEXT("この街のベスト ") + FText::AsNumber(Old).ToString() + TEXT(" 点") : Old > 0 ? TEXT("この街の新記録！（これまで ") + FText::AsNumber(Old).ToString() + TEXT(" 点）") : FString(TEXT("この街で最初の記録！")))
+			+ (Kind < 0 ? FString() : bNewAll ? FString(TEXT("　　全部の街でも一番！")) : TEXT("　　全部の街のベスト ") + FText::AsNumber(Best).ToString() + TEXT(" 点"))),
 		Down, ATower::All.Num(), *FText::AsNumber(Total).ToString(),
 		*(bGot ? Got + TEXT("が手に入った！　次の勝負から使えます") : Goal))));
 }
@@ -210,7 +218,8 @@ void FScoreBoard::Show()
 	GainText->SetRenderOpacity(FMath::Clamp((2 - GainAge) / 0.6f, 0.f, 1.f));
 	AmmoText->SetText(FText::FromString(!bChallenge ? FString(TEXT("撃ち放題")) : Ammo > 0 ? FString::Printf(TEXT("残り %d 発"), Ammo) : FString(bDone ? TEXT("弾切れ") : TEXT("弾切れ　崩れ終わるのを待っています"))));
 	AmmoText->SetColorAndOpacity(bChallenge && Ammo <= 5 ? Orange : White);
-	BestText->SetText(Best > 0 ? FText::FromString(TEXT("ベスト ") + FText::AsNumber(Best).ToString() + TEXT(" 点")) : FText::GetEmpty());
+	auto Points = [](int64 N) { return N > 0 ? FText::AsNumber(N).ToString() + TEXT(" 点") : FString(TEXT("まだなし")); };
+	BestText->SetText(Best > 0 ? FText::FromString(TEXT("この街のベスト ") + Points(CityBest()) + (Kind < 0 ? FString() : TEXT("　　全部の街 ") + Points(Best))) : FText::GetEmpty());
 	SwitchText->SetText(FText::FromString(bChallenge ? TEXT("撃ち放題にする") : TEXT("30発勝負をはじめる")));
 	for (int32 i = 0; i < Arms; ++i)
 	{

@@ -5,7 +5,7 @@ class ATower;
 class STextBlock;
 class SWidget;
 
-/** 点数・残りの弾・結果の画面。崩れた部材の重さ1トンが1点。 */
+/** 点数・残りの弾・結果の画面。崩れた部材の重さに応じて点が入る。 */
 struct FScoreBoard
 {
 	enum class EDo : uint8 { None, Challenge, Free, Retry, NewCity, Arm }; // Challenge=新しい街で勝負、Retry=同じ街で勝負、NewCity=遊び方はそのままで街だけ変える、Arm+n は、n番目の武器を選ぶ
@@ -17,8 +17,8 @@ struct FScoreBoard
 
 	/** InSaveFile=ベストと合計を残すファイル（空なら残さない） */
 	void Begin(const FString& InSaveFile, bool bInChallenge);
-	/** 街を建て直したとき。0点・30発に戻す */
-	void Reset();
+	/** 街を建て直したとき。0点・30発に戻す。InKind=街の種類（FLayout::Themes の番号。番号0の街では-1） */
+	void Reset(int32 InKind);
 	/** 30発勝負と撃ち放題を切り替える */
 	void SetChallenge(bool bOn);
 	/** 選んでいる武器を1発使う。残っていなければ false */
@@ -41,11 +41,18 @@ private:
 	/** 勝負の途中では、うっかり押さないように「ちがう街にする」を出さない */
 	bool CanMove() const { return !bDone && (!bChallenge || Ammo == MaxAmmo); }
 
+	/** 今の街の種類のベスト。低い街は崩れの連鎖が少なく点が伸びにくいので、種類ごとに競う */
+	int64& CityBest() { return Kind < 0 ? Best : Bests[Kind]; }
+
+	static constexpr int32 Kinds = 8;
+	int64 Bests[Kinds] = {};
+	int32 Kind = -1;
 	FString SaveFile;
 	bool bChallenge = true, bDone = false;
 	EWeapon Weapon = EWeapon::Missile;
 	int32 Ammo = MaxAmmo, Left[Arms] = {}, Down = 0;
-	int64 Score = 0, Best = 0, Total = 0, Full = 0; // Full=街を全部崩したときの点数
+	int64 Score = 0, Best = 0 /* 全部の街を通して */, Total = 0, Full = 0; // Full=街全体の重さ（トン）
+	static constexpr double Perfect = 776457; // 街を全部崩したときの点数。番号0の街の重さ（トン）と同じで、その街では1トン＝1点
 	double Shown = 0, Gain = 0;
 	float Timer = 0, GainAge = 9, Quiet = 0, Waited = 0, DoneAge = 0;
 	TSharedPtr<STextBlock> ScoreText, GainText, AmmoText, BestText, SwitchText, ResultText, NoteText, ArmText[Arms];

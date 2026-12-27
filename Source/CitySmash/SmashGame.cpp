@@ -343,7 +343,7 @@ void ASmashPawn::MakeTypes()
 	UE_LOGF(LogTemp, Display, "SMASH types %.2fs", FPlatformTime::Seconds() - T0);
 }
 
-int32 ASmashPawn::NextCity() const
+int32 ASmashPawn::NextCity()
 {
 	// 自動確認では、指定がなければ今までと同じ街。続けて変えるときは次の番号
 	const TCHAR* Cmd = FCommandLine::Get(); // bAuto は最初の街を建てた後に決まるので、ここでは引数を見る
@@ -351,7 +351,9 @@ int32 ASmashPawn::NextCity() const
 	const bool bGiven = FParse::Value(Cmd, TEXT("-City="), Fixed);
 	if (bGiven || FParse::Value(Cmd, TEXT("-Keys="), Skip) || FParse::Value(Cmd, TEXT("-Auto="), Skip) || FParse::Value(Cmd, TEXT("-Shots="), Skip)) { return CityNo < 0 ? Fixed : CityNo + 1; }
 	int32 No = 0;
-	do { No = 1 + (int32)(FDateTime::Now().GetTicks() / 10 % 1000003) ^ FMath::RandHelper(1 << 16); } while (No <= 0 || No % FLayout::Themes == CityNo % FLayout::Themes); // 続けて同じ性格の街にしない
+	do { No = 1 + (int32)((FDateTime::Now().GetTicks() / 10 + FMath::RandHelper(1 << 20)) % 1000003); } while (Recent.Contains(No % FLayout::Themes));
+	Recent.Add(No % FLayout::Themes);
+	if (Recent.Num() > 5) { Recent.RemoveAt(0); }
 	return No;
 }
 
@@ -387,7 +389,7 @@ void ASmashPawn::ResetTower()
 		if (bFirst && FParse::Value(FCommandLine::Get(), TEXT("-CityCheck="), Many)) { FLayout::Check(Many, Tons); }
 		bFirst = false;
 	}
-	const FLayout Map = FLayout::Make(CityNo, Tons);
+	const FLayout Map = FLayout::Make(CityNo);
 	const TArray<int32>& Plan = Map.Type;
 	int32 Num = Plan.Num();
 	FParse::Value(FCommandLine::Get(), TEXT("-Towers="), Num);
@@ -413,7 +415,7 @@ void ASmashPawn::ResetTower()
 		// 見始めるビル（坂の一番上の列）から順に建てる
 		const int32 i = (k + City::Rows * City::Cols - City::Cols / 2 + 1) % Plan.Num();
 		if (Towers.Num() >= Num) { break; }
-		if (Plan[i] == FLayout::Park) { continue; }
+		if (Plan[i] < 0) { continue; } // 公園と運河
 		ATower* T = GetWorld()->SpawnActor<ATower>(Lot(i), FRotator::ZeroRotator);
 		T->Build(Types[Plan[i]], Tuning);
 		T->Paint(Map.Shade[i]);
@@ -428,29 +430,31 @@ void ASmashPawn::ResetTower()
 		ATower::All.Add(T);
 	}
 	Tower = Towers[0];
-	// 公園：芝と池と木
+	// 公園（芝と木、ところどころに池）と運河
 	for (AActor* A : Parks) { if (A) { A->Destroy(); } }
 	Parks.Reset();
 	TArray<FVector> Green;
 	for (int32 i = 0; i < Plan.Num(); ++i)
 	{
-		if (Plan[i] != FLayout::Park) { continue; }
+		if (Plan[i] >= 0) { continue; }
 		const FVector P = Lot(i);
+		const bool bWater = Plan[i] == FLayout::Water;
+		Parks.Add(SpawnShape(TEXT("/Engine/BasicShapes/Cube.Cube"), P + FVector(0, 0, 14), FVector(28.6, 21.8, 0.1), bWater ? FLinearColor(0.05f, 0.30f, 0.45f) : FLinearColor(0.20f, 0.36f, 0.13f), false));
+		if (bWater) { continue; }
 		Green.Add(P);
-		Parks.Add(SpawnShape(TEXT("/Engine/BasicShapes/Cube.Cube"), P + FVector(0, 0, 14), FVector(28.6, 21.8, 0.1), FLinearColor(0.20f, 0.36f, 0.13f), false));
-		Parks.Add(SpawnShape(TEXT("/Engine/BasicShapes/Cylinder.Cylinder"), P + FVector(i % 2 ? 250 : -250, 60, 18), FVector(10, 6.5, 0.1), FLinearColor(0.06f, 0.30f, 0.42f), false));
+		if (i % 3 == 0) { Parks.Add(SpawnShape(TEXT("/Engine/BasicShapes/Cylinder.Cylinder"), P + FVector(i % 2 ? 250 : -250, 60, 18), FVector(10, 6.5, 0.1), FLinearColor(0.06f, 0.30f, 0.42f), false)); }
 	}
 	Street.SetParks(Green);
 	LastReleased = 0; Rumble = 0;
 	SeenSnaps = 0; AutoSlowLeft = AutoSlowWait = 0;
 	bTrack = true;
 	Chain = 0; BannerLeft = 0;
-	Board.Reset();
+	Board.Reset(CityNo > 0 ? CityNo % FLayout::Themes : -1);
 	if (CityNo != SeenCity && CityNo > 0)
 	{
 		// 新しい街は、どこに高いビルがあるか見渡せる高さから始める
 		HeliPos = FVector(11000, City::RowY(City::Rows - 1) + 13500, 13500 + (City::Rows - 1) * City::Step);
-		Aim = HeliRot = FRotator(-19, -117, 0);
+		Aim = HeliRot = FRotator(-19, -117, 0); // 日の当たる側が見える向き
 		HeliVel = FVector::ZeroVector; bMoving = false;
 		Announce(Map.Name);
 	}

@@ -31,7 +31,8 @@ private:
 	/** 今の番号（CityNo）の街を建て直す */
 	void ResetTower();
 	int32 CityNo = -1, SeenCity = -1; // SeenCity=最後に建てた街
-	int32 NextCity() const;
+	int32 NextCity();
+	TArray<int32> Recent; // 最近の街の性格。続けて似た街を出さない
 	/** 画面に大きく、しばらく出す */
 	void Announce(const FString& Words);
 	FString BannerText;

@@ -4,33 +4,29 @@
 namespace
 {
 	constexpr int32 Rows = City::Rows, Cols = City::Cols, Lots = Rows * Cols;
-	constexpr double Goal = 776457; // 番号0の街の重さ（トン）
-	// 高さの段階ごとに使う型（番号は ASmashPawn::MakeTypes の並び）
-	const TArray<int32> Peak = { 14, 8, 1, 14, 4 }, Tall = { 0, 1, 5, 4, 8, 9 }, Mid = { 3, 7, 11, 2, 10, 9 }, Low = { 6, 12, 13, 10 };
-	const TArray<int32>& Kinds(float High) { return High > 1.05f ? Peak : High > 0.75f ? Tall : High > 0.42f ? Mid : Low; }
-
 	float Hill(float U, float V, float X, float Y, float W) { return FMath::Exp(-(FMath::Square(U - X) + FMath::Square((V - Y) * 0.8f)) / (W * W)); }
 
-	/** 街の性格ごとの、高い所の分布。U=左から右、V=海から山（どちらも0〜1） */
-	float Shape(int32 Theme, float U, float V, const FVector2f& At)
+	/** 街の性格。使うビルの型と壁の色をまるごと変えて、ひと目でちがう街にする */
+	struct FTheme
 	{
-		switch (Theme)
-		{
-		case 0: return 0.1f + 1.4f * Hill(U, V, 0.5f, 0.6f, 0.38f);                                       // 真ん中
-		case 1: return 1.5f - 1.8f * V;                                                                  // 海沿い
-		case 2: return -0.3f + 1.8f * V;                                                                  // 丘の上
-		case 3: return 0.05f + 1.5f * FMath::Max(Hill(U, V, 0.15f, 0.3f, 0.26f), Hill(U, V, 0.82f, 0.75f, 0.28f)); // 二つの山
-		case 4: return -0.3f + 1.8f * U;                                                                  // 片側
-		case 5: return 0.1f + 1.5f * FMath::Exp(-FMath::Square((U - 0.5f) / 0.17f));                       // 大通りの両側
-		case 6: return 0.1f + 1.9f * Hill(U, V, At.X, At.Y, 0.30f);                                       // 一角だけ
-		default: return 1.5f - 2.2f * FMath::Abs(FMath::Sqrt(FMath::Square((U - 0.5f) * 1.5f) + FMath::Square(V - 0.57f)) - 0.32f); // 公園のまわり
-		}
-	}
+		const TCHAR* Name;
+		TArray<int32> Tall, Low;             // 高い所と低い所に使う型（番号は ASmashPawn::MakeTypes の並び）。隣り合わせを避けるため3つ以上
+		TArray<int32> TallColor, LowColor;   // 壁の色（make_material.py の番号）
+	};
+	const FTheme Theme[FLayout::Themes] = {
+		{ TEXT("赤れんがの下町と巨塔"), { 14, 14, 14 }, { 12, 6, 2, 13 }, { 8 }, { 6, 7, 16, 6 } },
+		{ TEXT("ガラスの摩天楼"), { 1, 9, 11 }, { 11, 9, 1 }, { 11, 11, 18, 4 }, { 11, 4 } },
+		{ TEXT("白い港町"), { 3, 10, 7 }, { 6, 13, 12, 10 }, { 8 }, { 8, 8, 13 } },
+		{ TEXT("大きな公園の街"), { 0, 8, 4, 14 }, { 6, 12, 10 }, { 9, 0, 1 }, { 16, 8 } },
+		{ TEXT("色とりどりの運河の街"), { 3, 2, 10 }, { 13, 6, 10, 12, 2 }, { 12, 13, 14, 15 }, { 12, 13, 14, 15, 16, 8 } },
+		{ TEXT("海辺にそびえる壁"), { 14, 1, 9, 8 }, { 6, 12, 13 }, { 8, 13, 11 }, { 16, 9 } },
+		{ TEXT("黒い摩天楼"), { 14, 8, 9, 1, 0 }, { 4, 9, 7 }, { 10, 10, 18 }, { 10, 18 } },
+		{ TEXT("金色の尖塔の街"), { 5, 8, 0 }, { 5, 3, 10 }, { 14, 9, 17 }, { 14, 9 } } };
 
 	bool Clash(const TArray<int32>& T, int32 i, int32 Type)
 	{
 		const int32 C = i % Cols, R = i / Cols;
-		return Type != FLayout::Park && ((C > 0 && T[i - 1] == Type) || (C < Cols - 1 && T[i + 1] == Type) || (R > 0 && T[i - Cols] == Type) || (R < Rows - 1 && T[i + Cols] == Type));
+		return Type >= 0 && ((C > 0 && T[i - 1] == Type) || (C < Cols - 1 && T[i + 1] == Type) || (R > 0 && T[i - Cols] == Type) || (R < Rows - 1 && T[i + Cols] == Type));
 	}
 
 	FLayout Old()
@@ -53,89 +49,76 @@ namespace
 	}
 }
 
-FLayout FLayout::Make(int32 No, const TArray<double>& Tons)
+FLayout FLayout::Make(int32 No)
 {
 	if (No <= 0) { return Old(); }
-	static const TCHAR* Names[Themes] = { TEXT("まんなかの摩天楼"), TEXT("海沿いの摩天楼"), TEXT("丘の上の摩天楼"), TEXT("ふたつの摩天楼街"), TEXT("片側だけの摩天楼"), TEXT("大通りの谷間"), TEXT("下町にそびえる一角"), TEXT("公園をかこむ街") };
-	const int32 Theme = No % Themes;
+	const int32 K = No % Themes;
+	const FTheme& Of = Theme[K];
 	FRandomStream Lay(No * 7919 + 13);
 	for (int32 k = 0; k < 4; ++k) { Lay.FRand(); }
-	FLayout L; L.Name = Names[Theme];
-	L.Shade.SetNum(Lots);
-	const bool bFlip = Lay.FRand() < 0.5f;
-	const FVector2f At(Lay.FRandRange(0.2f, 0.8f), Lay.FRandRange(0.25f, 0.8f));
+	FLayout L; L.Name = Of.Name;
+	const bool bFlip = Lay.FRand() < 0.5f; // 左右を入れ替える
+	L.Type.Init(0, Lots); L.Shade.Init(0, Lots);
+	auto At = [&](int32 R, int32 C) -> int32& { return L.Type[R * Cols + C]; };
 
-	// 公園
-	TArray<bool> Green; Green.Init(false, Lots);
-	if (Theme == 7) { for (int32 R = 3; R < 6; ++R) for (int32 C = 5; C < 7; ++C) { Green[R * Cols + C] = true; } }
-	else
+	// 高い所（0〜1の高さで、0.5より上が高いビル）
+	const float X = Lay.FRandRange(0.25f, 0.75f), Y = Lay.FRandRange(0.35f, 0.7f);
+	const int32 Wall = Lay.RandRange(1, 2);
+	int32 ParkTop = Rows;
+	auto Shape = [&](float U, float V, int32 R) -> float
 	{
-		const int32 Num = Lay.RandRange(1, 3);
-		for (int32 k = 0; k < Num; ++k) { Green[Lay.RandRange(0, Rows - 2) * Cols + Lay.RandRange(0, Cols - 1)] = true; } // 見始める一番上の列には作らない
-	}
-	TArray<float> High; TArray<int32> Pick;
+		switch (K)
+		{
+		case 0: return 0;                                                       // 巨塔は下で1本だけ置く
+		case 1: return 0.9f;
+		case 2: return V * 0.75f;                                               // 丘へ向かって少しずつ高く
+		case 3: return R > ParkTop ? 0.f : 0.75f;                               // 眺め始める側は低くして、公園を見せる
+		case 4: return 0.35f;
+		case 5: return R < Wall ? 1.f : 0.f;
+		case 6: return 0.45f + 0.6f * Hill(U, V, X, Y, 0.45f);
+		default: return 0.3f + 0.6f * FMath::Max(Hill(U, V, X, Y, 0.35f), Hill(U, V, 1 - X, 1 - Y, 0.25f));
+		}
+	};
+
+	// 公園と運河
+	if (K == 3) { const int32 C0 = Lay.RandRange(2, 4), R0 = Lay.RandRange(2, 3); ParkTop = R0 + 3; for (int32 R = R0; R < R0 + 4; ++R) for (int32 C = C0; C < C0 + 6; ++C) { At(R, C) = Park; } }
+	else if (K == 4) { const int32 R0 = Lay.RandRange(3, 5); for (int32 C = 0; C < Cols; ++C) { At(R0, C) = Water; At(R0 - 2, C) = Water; } }
+	else { for (int32 k = Lay.RandRange(0, 2); k > 0; --k) { At(Lay.RandRange(0, Rows - 2), Lay.RandRange(0, Cols - 1)) = Park; } } // 見始める一番上の列には作らない
+	const int32 Lone = K == 0 ? FMath::RoundToInt32(Y * Rows) * Cols + FMath::RoundToInt32(X * Cols) : -1;
+
 	for (int32 i = 0; i < Lots; ++i)
 	{
-		const float U = (float)(i % Cols) / (Cols - 1), V = (float)(i / Cols) / (Rows - 1);
-		High.Add(Shape(Theme, bFlip ? 1 - U : U, V, At) + Lay.FRandRange(-0.15f, 0.15f));
-		Pick.Add(Lay.RandHelper(840));
-		L.Shade[i] = Lay.RandHelper(6);
-	}
-	auto Fill = [&](float Lift)
-	{
-		TArray<int32> T; T.Init(Park, Lots);
-		for (int32 i = 0; i < Lots; ++i)
+		const int32 R = i / Cols, C = i % Cols;
+		if (i == Lone) { L.Type[i] = 14; L.Shade[i] = 8; continue; }
+		if (L.Type[i] < 0) { continue; }
+		const float U = (float)C / (Cols - 1), V = (float)R / (Rows - 1);
+		const bool bTall = Shape(bFlip ? 1 - U : U, V, R) + Lay.FRandRange(-0.2f, 0.2f) > 0.5f;
+		const TArray<int32>& Kinds = bTall ? Of.Tall : Of.Low;
+		const TArray<int32>& Colors = bTall ? Of.TallColor : Of.LowColor;
+		const int32 First = Lay.RandHelper(840);
+		for (int32 k = 0; k < Kinds.Num(); ++k)
 		{
-			if (Green[i]) { continue; }
-			const TArray<int32>& Of = Kinds(High[i] + Lift);
-			for (int32 k = 0; k < Of.Num(); ++k) { T[i] = Of[(Pick[i] + k) % Of.Num()]; if (!((i % Cols && T[i - 1] == T[i]) || (i >= Cols && T[i - Cols] == T[i]))) { break; } }
+			L.Type[i] = Kinds[(First + k) % Kinds.Num()];
+			if (!(C && At(R, C - 1) == L.Type[i]) && !(R && At(R - 1, C) == L.Type[i])) { break; }
 		}
-		return T;
-	};
-	// 全体を高くしたり低くしたりして、重さをそろえる
-	double Best = 1e18; float Lift = 0;
-	for (int32 k = -75; k <= 75; ++k)
-	{
-		L.Type = Fill(k * 0.02f);
-		const double Off = FMath::Abs(L.Total(Tons) - Goal);
-		if (Off < Best) { Best = Off; Lift = k * 0.02f; }
-	}
-	L.Type = Fill(Lift);
-	// 残りのずれは、似た高さのビルと1棟ずつ入れ替えて詰める
-	double Now = L.Total(Tons);
-	for (int32 Try = 0; Try < 600 && FMath::Abs(Now - Goal) > Goal * 0.002; ++Try)
-	{
-		const int32 i = Lay.RandHelper(Lots);
-		if (Green[i]) { continue; }
-		const TArray<int32>& Of = Kinds(High[i] + Lift + Lay.FRandRange(-0.12f, 0.12f));
-		const int32 T = Of[Lay.RandHelper(Of.Num())];
-		const double Next = Now - Tons[L.Type[i]] + Tons[T];
-		if (FMath::Abs(Next - Goal) < FMath::Abs(Now - Goal) && !Clash(L.Type, i, T)) { L.Type[i] = T; Now = Next; }
+		L.Shade[i] = Colors[Lay.RandHelper(Colors.Num())];
 	}
 	return L;
 }
 
 void FLayout::Check(int32 Num, const TArray<double>& Tons)
 {
-	for (int32 t = 0; t < Tons.Num(); ++t) { UE_LOGF(LogTemp, Display, "SMASH type %d tons=%.0f", t, Tons[t]); }
-	double Min = 1e18, Max = 0; int32 Touching = 0, Off = 0, Few = Lots; TSet<uint32> Seen;
+	double Min = 1e18, Max = 0; int32 Touching = 0, Few = Lots; TSet<uint32> Seen;
 	for (int32 n = 1; n <= Num; ++n)
 	{
-		const FLayout L = Make(n, Tons);
+		const FLayout L = Make(n);
 		const double T = L.Total(Tons);
-		Min = FMath::Min(Min, T); Max = FMath::Max(Max, T); Off += FMath::Abs(T / Goal - 1) > 0.01;
+		Min = FMath::Min(Min, T); Max = FMath::Max(Max, T);
 		int32 Built = 0;
-		for (int32 i = 0; i < Lots; ++i) { Touching += Clash(L.Type, i, L.Type[i]); Built += L.Type[i] != Park; }
+		for (int32 i = 0; i < Lots; ++i) { Touching += Clash(L.Type, i, L.Type[i]); Built += L.Type[i] >= 0; }
 		Few = FMath::Min(Few, Built);
 		Seen.Add(GetArrayHash(L.Type.GetData(), L.Type.Num()));
 		if (n <= Themes) { UE_LOGF(LogTemp, Display, "SMASH city %d %ls tons=%.0f buildings=%d", n, L.Name, T, Built); }
-		// 海側を下にした地図。数字は重さ（千トン）、--は公園
-		for (int32 R = Rows - 1; R >= 0 && n <= Themes; --R)
-		{
-			FString Line;
-			for (int32 C = 0; C < Cols; ++C) { const int32 t = L.Type[R * Cols + C]; Line += t == Park ? FString(TEXT(" --")) : FString::Printf(TEXT(" %2.0f"), Tons[t] / 1000); }
-			UE_LOGF(LogTemp, Display, "SMASH map%ls", *Line);
-		}
 	}
-	UE_LOGF(LogTemp, Display, "SMASH citycheck num=%d different=%d tons=%.0f..%.0f off=%d touching=%d fewest=%d", Num, Seen.Num(), Min, Max, Off, Touching, Few);
+	UE_LOGF(LogTemp, Display, "SMASH citycheck num=%d different=%d tons=%.0f..%.0f touching=%d fewest=%d", Num, Seen.Num(), Min, Max, Touching, Few);
 }

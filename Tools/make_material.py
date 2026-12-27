@@ -20,7 +20,19 @@ if not unreal.EditorAssetLibrary.does_asset_exist(P):
     code = '''
 int sh = (int)(Shade + 0.5);
 float3 tint = sh == 1 ? float3(1.22, 1.16, 1.05) : sh == 2 ? float3(0.70, 0.73, 0.80) : sh == 3 ? float3(1.16, 0.80, 0.66) : sh == 4 ? float3(0.82, 0.96, 1.02) : sh == 5 ? float3(1.08, 1.0, 0.78) : float3(1, 1, 1);
-if (UV.x >= -1 && UV.x <= 15) Col *= tint;
+if (UV.x <= 15 && (UV.x >= -1 || (sh >= 6 && abs(N.z) < 0.5))) // 塗り替える街では、柱や窓枠など縦の面も同じ色にする。屋上と床はもとのまま
+{
+    Col *= tint;
+    if (sh >= 6)
+    {
+        // もとの色を使わず塗り替える。16を超えるのはガラスの色を変える分
+        float3 c = sh == 6 ? float3(0.42, 0.095, 0.045) : sh == 7 ? float3(0.24, 0.06, 0.04) : sh == 8 ? float3(0.80, 0.79, 0.76) : sh == 9 ? float3(0.70, 0.54, 0.33)
+            : sh == 10 ? float3(0.045, 0.05, 0.06) : sh == 11 ? float3(0.07, 0.17, 0.30) : sh == 12 ? float3(0.78, 0.36, 0.32) : sh == 13 ? float3(0.27, 0.52, 0.66)
+            : sh == 14 ? float3(0.80, 0.50, 0.10) : sh == 15 ? float3(0.33, 0.62, 0.42) : sh == 16 ? float3(0.62, 0.24, 0.09) : sh == 17 ? float3(0.70, 0.42, 0.10) : float3(0.03, 0.035, 0.045);
+        Col = c * (0.88 + 0.35 * saturate(dot(Col, float3(0.3, 0.6, 0.1))));
+        tint = sh == 11 ? float3(0.45, 0.80, 1.45) : sh == 17 || sh == 14 ? float3(2.0, 1.15, 0.45) : sh == 10 || sh == 18 ? float3(0.28, 0.30, 0.34) : 1;
+    }
+}
 float2 w = max(fwidth(UV), 1e-4);
 if (UV.x > 15)  // 断面：砂利まじりの生のコンクリート
 {
@@ -73,12 +85,12 @@ return float4(lerp(wall, g, glass), glass * (1 - blind * 0.7));
 '''
     uv = node(unreal.MaterialExpressionTextureCoordinate)
     vc = node(unreal.MaterialExpressionVertexColor)
-    body = node(unreal.MaterialExpressionCustom, code=code, output_type=unreal.CustomMaterialOutputType.CMOT_FLOAT4, inputs=[pin(n) for n in ('UV', 'Col', 'Rnd', 'Shade')])
+    body = node(unreal.MaterialExpressionCustom, code=code, output_type=unreal.CustomMaterialOutputType.CMOT_FLOAT4, inputs=[pin(n) for n in ('UV', 'Col', 'Rnd', 'Shade', 'N')])
     # 壊れる前は外側だけの形（1棟ずつの値0番）、壊れた後は本物（6番）から色合いを受け取る。使わないほうは0
     shade = node(unreal.MaterialExpressionAdd)
     link(node(unreal.MaterialExpressionPerInstanceCustomData, data_index=0, const_default_value=0.0), shade, 'A')
     link(node(unreal.MaterialExpressionScalarParameter, parameter_name='Shade', default_value=0.0, use_custom_primitive_data=True, primitive_data_index=6), shade, 'B')
-    link(shade, body, 'Shade')
+    link(shade, body, 'Shade'); link(node(unreal.MaterialExpressionVertexNormalWS), body, 'N')
     link(uv, body, 'UV'); link(vc, body, 'Col'); link(vc, body, 'Rnd', 'A')
     rgb = node(unreal.MaterialExpressionComponentMask, r=True, g=True, b=True, a=False); link(body, rgb, '')
     glass = node(unreal.MaterialExpressionComponentMask, r=False, g=False, b=False, a=True); link(body, glass, '')
