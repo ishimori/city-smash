@@ -11,7 +11,7 @@ struct FTuning
 	int32 Floors = 22;
 	float BlastRadius = 700, ColumnCapacity = 1.3f, FailSpeed = 3, ElementStrength = 1.5e5f, ShardStrength = 6e4f;
 	float BlastSpeed = 1400, MinImpactSpeed = 15, MissileSpeed = 14000, Gravity = 2.5f, CrackSpread = 0.95f, SnapAngle = 24;
-	float HeliSpeed = 5000, HeliClimb = 3000, AimSpeed = 2.3f, SlowRate = 0.2f, Shake = 1, Volume = 0.8f, AutoSlow = 3, ChainResist = 5, Pierce = 0.6f;
+	float HeliSpeed = 5000, HeliClimb = 3000, AimSpeed = 2.3f, SlowRate = 0.2f, Shake = 1, Volume = 0.8f, AutoSlow = 3, ChainResist = 5, Pierce = 0.6f, HeavyMax = 2, MovingMax = 2500;
 	void Load();
 };
 
@@ -75,6 +75,17 @@ public:
 	/** 固めた破片のうち、範囲に入っているものをまた動けるようにする */
 	void Thaw(const FBox& Area);
 	int32 NumFrozen() const { return Frozen->Num.load(); }
+	/** 軽い崩れ方に切り替える（まだ倒れていないビルだけ） */
+	void GoLight();
+	bool IsLight() const { return bLight; }
+	/** 本格的な計算で、いま崩れている最中か */
+	bool IsBusy() const { return !bLight && (bFallen || bShoved || bShot) && (Age - LastBreak < 5 || Frozen->Moving.load() > 150); }
+	int32 NumMoving() const { return bLight ? 0 : Frozen->Moving.load(); }
+	/** 立っている部分の、てっぺんの高さ（世界座標） */
+	double StandTop() const;
+	/** 細かい計算で崩れているものが多すぎて、次は軽い崩れ方にすべきか。Spare=残しておく枠 */
+	bool Crowded(int32 Spare = 0) const;
+	static TArray<ATower*> All; // 街のビル全部
 	float Height() const { return Type->Floors * 350.f; }
 	void AddStatus(int32& Standing, int32& Free, int32& Active, int32& Total) const;
 	bool IsTouched() const { return bTouched; }
@@ -85,6 +96,23 @@ private:
 	struct FPending { int32 Delay; TFunction<void()> Run; };
 
 	void ReadState();
+	/** いまの部材・かけらの位置（ビルから見た座標） */
+	const TArray<FTransform3f>& Poses() const;
+
+	// 軽い崩れ方（TowerLight.cpp）
+	struct FChunk { FVector Pos, Rest = FVector::ZeroVector, Vel = FVector::ZeroVector, W = FVector::ZeroVector, Hinge = FVector::ZeroVector; FQuat Rot = FQuat::Identity; bool bHinge = false, bRest = false; double Still = 0, Age = 0; };
+	struct FBit { FVector Vel = FVector::ZeroVector, Axis = FVector::UpVector; float Spin = 0, Life = 0; uint8 State = 0; FTransform3f From, To; }; // 0=ついている 1=飛ぶ 2=落ち着く 3=止まった
+	void StepLight(double Dt);
+	void LightBreak(const TArray<int32>& Release, const TArray<int32>& Upper);
+	void LightTopple(int32 Storey, const FVector2D& Edge, const FVector2D& Dir, bool bHinge);
+	void Free(int32 e, const FVector& Vel);
+	void PushBits(const FVector& Center, const FVector& Dir, double Radius, double Speed);
+	bool bLight = false, bMoving = false;
+	int32 LastCut = INDEX_NONE;
+	TArray<FTransform3f> Pose;
+	TArray<FChunk> Chunks;
+	TArray<int32> InChunk;
+	TArray<FBit> Bits;
 	struct FFalling { int32 Bottom, Top; float Angle; };
 	void Solve(float Dt);
 	void SnapFalling();
@@ -108,7 +136,7 @@ private:
 	float Load = 0;                // 隣から受けた力の積み重ね
 	float WakeTimer = 0, SettleTimer = 0, Age = 0, LastBreak = 0;
 	// 物理の計算側だけが触る（Num は表示用）
-	struct FFrozen { TMap<int32, int32> Still; TSet<int32> Bones; std::atomic<int32> Num = 0; };
+	struct FFrozen { TMap<int32, int32> Still; TSet<int32> Bones; std::atomic<int32> Num = 0, Moving = 0; };
 	TSharedPtr<FFrozen, ESPMode::ThreadSafe> Frozen = MakeShared<FFrozen, ESPMode::ThreadSafe>();
 	TArray<FVector3f> LastPos;
 };

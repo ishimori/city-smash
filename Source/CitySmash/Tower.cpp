@@ -155,6 +155,8 @@ void FTuning::Load()
 	Get(TEXT("AutoSlow"), AutoSlow);
 	Get(TEXT("ChainResist"), ChainResist);
 	Get(TEXT("Pierce"), Pierce);
+	Get(TEXT("HeavyMax"), HeavyMax);
+	Get(TEXT("MovingMax"), MovingMax);
 }
 
 ATower::ATower()
@@ -399,6 +401,7 @@ template <typename T> static T* TopOf(T* P)
 
 void ATower::WakeSoon(const TArray<int32>& Upper, const FVector2D& Tip)
 {
+	if (bLight) { return; }
 	TArray<int32> Bones;
 	for (int32 e : Upper) { Bones.Add(Elements[e].Bone); }
 	for (int32 Delay : { 3, 12 })
@@ -432,6 +435,7 @@ void ATower::WakeSoon(const TArray<int32>& Upper, const FVector2D& Tip)
 
 void ATower::Break(const TArray<int32>& Release, const TArray<int32>& Upper)
 {
+	if (bLight) { LightBreak(Release, Upper); return; }
 	FGeometryCollectionPhysicsProxy* Proxy = Comp->GetPhysicsProxy();
 	FPhysScene_Chaos* Scene = GetWorld()->GetPhysicsScene();
 	if (!Proxy || !Scene || Release.Num() == 0) { return; }
@@ -474,7 +478,7 @@ void ATower::Blast(const FVector& Center, const FVector& Dir, float PushScale, f
 {
 	if (Comp->Bounds.GetBox().ComputeSquaredDistanceToPoint(Center) > FMath::Square(Tuning.BlastRadius * 1.2f)) { return; }
 	ReadState();
-	const TArray<FTransform3f>& CS = Comp->GetComponentSpaceTransforms3f();
+	const TArray<FTransform3f>& CS = Poses();
 	FRandomStream Rng(FMath::Rand());
 	TArray<int32> Hit, Shatter, Push;
 	for (int32 e = 0; e < Elements.Num(); ++e)
@@ -494,6 +498,7 @@ void ATower::Blast(const FVector& Center, const FVector& Dir, float PushScale, f
 	}
 	Break(Hit, {});
 	UE_LOGF(LogTemp, Display, "SMASH blast z=%.0f hit=%d push=%d", Center.Z, Hit.Num(), Push.Num());
+	if (bLight) { PushBits(Center, Dir, Tuning.BlastRadius * Size, Tuning.BlastSpeed * PushScale); return; }
 
 	// 部材を外した次の瞬間に、近いものを砕き、外へ飛ばす
 	TArray<int32> ShatterBones, PushBones;
@@ -537,11 +542,14 @@ void ATower::Blast(const FVector& Center, const FVector& Dir, float PushScale, f
 	} });
 }
 
+const TArray<FTransform3f>& ATower::Poses() const { return bLight ? Pose : Comp->GetComponentSpaceTransforms3f(); }
+
 void ATower::ReadState()
 {
+	if (bLight) { return; }
 	const FGeometryDynamicCollection* DC = Comp->GetDynamicCollection();
 	if (!DC) { return; }
-	const TArray<FTransform3f>& CS = Comp->GetComponentSpaceTransforms3f();
+	const TArray<FTransform3f>& CS = Poses();
 	for (FElement& E : Elements)
 	{
 		if (E.Kind == EKind::Foundation) { continue; }
@@ -613,6 +621,7 @@ void ATower::Solve(float Dt)
 			continue;
 		}
 
+		if (!bLight && !bFallen && Crowded(bShot ? 0 : 1)) { GoLight(); }
 		// 支えきれない。残った柱は立てたまま上の床と切り離し、ちょうつがいのように倒れさせる
 		TArray<int32> Upper, Kick;
 		for (int32 e = 0; e < Elements.Num(); ++e)
@@ -627,6 +636,7 @@ void ATower::Solve(float Dt)
 		if (S < N - 1) { for (int32 e : Cols[S]) { if (((FVector2D(Elements[e].Center) - Com) | Od) > -Bay * 0.2f) { Kick.Add(e); } } }
 		Break(Kick, Upper);
 		WakeSoon(Upper, Od);
+		if (bLight) { LightTopple(S, C + Od * FMath::Max(0.0, Reach), Od, n > 0); }
 		for (int32 e : Upper) { Elements[e].bStanding = false; }
 		Falling.Add({ S, N - 1, Tuning.SnapAngle });
 		bFallen = true;
@@ -639,7 +649,7 @@ void ATower::Solve(float Dt)
 /** 倒れていく塊は、傾きが大きくなると曲げに耐えられず途中の階で折れる */
 void ATower::SnapFalling()
 {
-	const TArray<FTransform3f>& CS = Comp->GetComponentSpaceTransforms3f();
+	const TArray<FTransform3f>& CS = Poses();
 	for (int32 i = Falling.Num() - 1; i >= 0; --i)
 	{
 		const FFalling G = Falling[i];
@@ -680,7 +690,7 @@ void ATower::Settle()
 	const bool bChunks = Age - LastBreak > 3;
 	Solver->EnqueueCommandImmediate([Solver, Proxy, NumBones, bChunks, Store = Frozen]()
 	{
-		TSet<int32> Seen;
+		TSet<int32> Seen; int32 Moving = 0;
 		for (int32 b = 1; b < NumBones; ++b)
 		{
 			auto* Own = Proxy->GetParticle_Internal(b);
@@ -689,6 +699,7 @@ void ATower::Settle()
 			const int32 Id = P->UniqueIdx().Idx;
 			bool bDone = false; Seen.Add(Id, &bDone);
 			if (bDone) { continue; }
+			++Moving;
 			const bool bChunk = P != Own;
 			if (bChunk && !bChunks) { Store->Still.Remove(Id); continue; }
 			const float V = bChunk ? 10 : 35, W = bChunk ? 0.03f : 0.5f;
@@ -700,12 +711,14 @@ void ATower::Settle()
 			P->SetV(Chaos::FVec3(0)); P->SetW(Chaos::FVec3(0));
 			Store->Bones.Add(b);
 		}
+		Store->Moving = Moving;
 		Store->Num = Store->Bones.Num();
 	});
 }
 
 void ATower::Thaw(const FBox& Area)
 {
+	if (bLight) { for (FChunk& C : Chunks) { if (C.bRest && Area.IsInside(C.Pos)) { C.bRest = false; C.Still = C.Age = 0; bMoving = true; } } return; }
 	FGeometryCollectionPhysicsProxy* Proxy = Comp->GetPhysicsProxy();
 	FPhysScene_Chaos* Scene = GetWorld()->GetPhysicsScene();
 	if (!Proxy || !Scene || Frozen->Num == 0) { return; }
@@ -730,7 +743,7 @@ void ATower::Thaw(const FBox& Area)
 
 void ATower::RememberPositions()
 {
-	const TArray<FTransform3f>& CS = Comp->GetComponentSpaceTransforms3f();
+	const TArray<FTransform3f>& CS = Poses();
 	LastPos.SetNumUninitialized(Elements.Num());
 	for (int32 e = 0; e < Elements.Num(); ++e) { LastPos[e] = CS[Elements[e].Bone].GetTranslation(); }
 }
@@ -745,7 +758,7 @@ bool ATower::PressOn(ATower& Other, float Dt)
 	if (!Comp->Bounds.GetBox().Intersect(Box)) { return false; }
 
 	// ひとかたまりのまま倒れてきて、隣の壁に触れている部材を集める
-	const TArray<FTransform3f>& CS = Comp->GetComponentSpaceTransforms3f();
+	const TArray<FTransform3f>& CS = Poses();
 	FVector Mid = FVector::ZeroVector, Vel = FVector::ZeroVector;
 	float Force = 0; int32 Num = 0;
 	for (int32 e = 0; e < Elements.Num(); ++e)
@@ -768,12 +781,13 @@ bool ATower::PressOn(ATower& Other, float Dt)
 	FVector D = (OBase - Mid).GetSafeNormal2D() + Vel.GetSafeNormal2D() * FMath::Min(Vel.Size2D() / 800, 0.8);
 	D = D.GetSafeNormal2D();
 	Other.bShoved = true;
+	if (Other.Crowded(1)) { Other.GoLight(); }
 	Other.ReadState();
 	// 当たった所を砕く
 	const FVector Hit(FMath::Clamp(Mid.X, OBase.X - O.BaysX * Bay / 2, OBase.X + O.BaysX * Bay / 2), FMath::Clamp(Mid.Y, OBase.Y - O.BaysY * Bay / 2, OBase.Y + O.BaysY * Bay / 2), Mid.Z);
 	Other.Blast(Hit, D, 0.35f);
 	// 横から押されると、反対側の柱に力が集まってつぶれる。残った側を支点に、押された向きへ倒れる
-	const int32 S = FMath::Clamp(FMath::FloorToInt32(Mid.Z / StoreyH * FMath::FRandRange(0.2f, 0.5f)), 0, FMath::Max(0, O.Floors - 5));
+	const int32 S = FMath::Clamp(FMath::FloorToInt32((Mid.Z - OBase.Z) / StoreyH * FMath::FRandRange(0.2f, 0.5f)), 0, FMath::Max(0, O.Floors - 5));
 	const float Half = (FMath::Abs(D.X) * O.BaysX + FMath::Abs(D.Y) * O.BaysY) * Bay / 2;
 	TArray<int32> Crush;
 	for (int32 e = 0; e < Other.Elements.Num(); ++e)
@@ -792,7 +806,8 @@ void ATower::Tick(float Dt)
 	// 破片などがぶつかって部材が外れたビルは、柱の計算を始める
 	WakeTimer += Dt;
 	Age += Dt; SettleTimer += Dt;
-	if (bTouched && SettleTimer > 0.25f && !FParse::Param(FCommandLine::Get(), TEXT("NoSettle"))) { SettleTimer = 0; Settle(); }
+	if (bLight) { StepLight(Dt); }
+	else if (bTouched && SettleTimer > 0.25f && !FParse::Param(FCommandLine::Get(), TEXT("NoSettle"))) { SettleTimer = 0; Settle(); }
 	if (!bTouched && WakeTimer > 0.25f) { WakeTimer = 0; ReadState(); bTouched = NumReleased() > 0; }
 	for (int32 i = Pending.Num() - 1; i >= 0; --i)
 	{
@@ -805,7 +820,7 @@ void ATower::Tick(float Dt)
 
 bool ATower::Trace(const FVector& A, const FVector& B, float& OutT, bool bStandingOnly) const
 {
-	const TArray<FTransform3f>& CS = Comp->GetComponentSpaceTransforms3f();
+	const TArray<FTransform3f>& CS = Poses();
 	const FGeometryDynamicCollection* DC = Comp->GetDynamicCollection();
 	if (!DC || CS.Num() < Type->RestCS.Num()) { return false; }
 	OutT = 2;
@@ -820,6 +835,11 @@ bool ATower::Trace(const FVector& A, const FVector& B, float& OutT, bool bStandi
 	for (const FElement& E : Elements)
 	{
 		if (E.Kind == EKind::Foundation || (bStandingOnly && !E.bStanding)) { continue; }
+		if (bLight)
+		{
+			if (E.bReleased) { for (int32 s : E.Shards) { Test(s, FVector(60)); } } else { Test(E.Bone, E.Half); }
+			continue;
+		}
 		bool bWhole = true;
 		for (int32 s : E.Shards) { if (!DC->GetHasParent(s)) { bWhole = false; Test(s, FVector(60)); } }
 		if (bWhole) { Test(E.Bone, E.Half); }
@@ -845,12 +865,12 @@ void ATower::AddStatus(int32& Standing, int32& Free, int32& Active, int32& Total
 {
 	Total += Elements.Num();
 	for (const FElement& E : Elements) { Standing += E.bStanding; Free += E.bReleased; }
-	if (const FGeometryDynamicCollection* DC = Comp->GetDynamicCollection()) { for (int32 i = 0; i < DC->Active.Num(); ++i) { Active += DC->Active[i]; } }
+	if (const FGeometryDynamicCollection* DC = bLight ? nullptr : Comp->GetDynamicCollection()) { for (int32 i = 0; i < DC->Active.Num(); ++i) { Active += DC->Active[i]; } }
 }
 
 FString ATower::Top() const
 {
-	const TArray<FTransform3f>& CS = Comp->GetComponentSpaceTransforms3f();
+	const TArray<FTransform3f>& CS = Poses();
 	FVector Move = FVector::ZeroVector; double Up = 0; int32 N = 0, Bone = 0;
 	for (const FElement& E : Elements)
 	{
@@ -860,7 +880,8 @@ FString ATower::Top() const
 	if (N == 0) { return TEXT("roof broken"); }
 	Move /= N;
 	FString State;
-	if (auto* P = TopOf(Comp->GetPhysicsProxy()->GetParticle_Internal(Bone)))
+	if (bLight) { State = TEXT("light"); }
+	else if (auto* P = TopOf(Comp->GetPhysicsProxy()->GetParticle_Internal(Bone)))
 	{
 		State = FString::Printf(TEXT("state=%d v=%.0f mass=%.0f"), (int32)P->ObjectState(), P->GetV().Size(), P->M());
 	}

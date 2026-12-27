@@ -27,6 +27,10 @@ private:
 	struct FMissile { TObjectPtr<AActor> Actor; FVector Pos, Vel; float Life = 0; };
 	void ResetTower();
 	void MakeTypes();
+	void MakeGround();
+	static FVector Lot(int32 i);
+	/** 本格的な計算で崩れている最中のビルの数 */
+	int32 NumBusy() const;
 	/** 街じゅうのビルのうち、線分が最初に当たる位置 */
 	bool Trace(const FVector& A, const FVector& B, float& OutT, bool bStandingOnly = false, ATower** Which = nullptr) const;
 	void Fire(const FVector& From, const FVector& Dir);
@@ -90,5 +94,6 @@ private:
 	TArray<FAutoKey> AutoKeys;
 	TArray<FAutoShot> AutoFire; TArray<float> AutoShots; FString ShotDir; float AutoTime = 0; bool bAuto = false;
 	double CostGame = 0, CostRender = 0, CostGpu = 0;
+	float SecSum = 0, SecMax = 0; int32 SecCount = 0; double SecGame = 0;
 	float FrameMax = 0, FrameSum = 0; int32 FrameCount = 0;
 };
