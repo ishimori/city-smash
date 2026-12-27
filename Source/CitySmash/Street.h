@@ -22,13 +22,19 @@ public:
 	void SetParks(const TArray<FVector>& At);
 	void Kick(const FVector& P, double Radius, double Speed);
 	void Tick(float Dt);
+	/** 車のライトと街灯の明るさ（0=昼は消す） */
+	void SetNight(float Lit);
 	int32 Num() const { return Things.Num(); }
 	int32 Kicked = 0; // 飛んだ数（確認用）
 
 private:
-	struct FThing { int32 Mesh, Index; FVector Half; FTransform Home, Now; FVector Vel = FVector::ZeroVector, Spin = FVector::ZeroVector; float Heavy = 1, Age = 0; bool bMoving = false, bMoved = false; };
+	struct FThing { int32 Mesh, Index; FVector Half; FTransform Home, Now; FVector Vel = FVector::ZeroVector, Spin = FVector::ZeroVector; float Heavy = 1, Age = 0; bool bMoving = false, bMoved = false; int32 Pool = INDEX_NONE; };
 	int32 AddMesh(AActor* Owner, UStaticMesh* Mesh, bool bShadow);
 	void Put(int32 Mesh, const FVector& Base, double Yaw, const FVector& Half, float Heavy, double Scale = 1);
+	/** 地面に落ちる明かり。飛ばされた物の分は消す */
+	void SetPool(const FThing& T, bool bOn);
+	TWeakObjectPtr<UInstancedStaticMeshComponent> Pools;
+	int32 LampMesh = INDEX_NONE;
 	TArray<TWeakObjectPtr<UInstancedStaticMeshComponent>> Meshes;
 	TArray<FThing> Things;
 	TArray<int32> Moving;

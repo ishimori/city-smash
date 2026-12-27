@@ -5,6 +5,7 @@
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
+#include "Materials/MaterialInterface.h"
 
 namespace
 {
@@ -53,7 +54,7 @@ void FStreet::Begin(UWorld* World)
 	// 車。前が+X、原点は車の中心
 	auto Car = [&](const FLinearColor& Paint, bool bTaxi)
 	{
-		const FLinearColor Glass(0.02f, 0.04f, 0.06f, 1), Dark(0.02f, 0.02f, 0.02f, 0.2f), Light(0.9f, 0.88f, 0.75f, 0.9f), Tail(0.5f, 0.02f, 0.01f, 0.9f);
+		const FLinearColor Glass(0.02f, 0.04f, 0.06f, 1), Dark(0.02f, 0.02f, 0.02f, 0.2f), Light(0.9f, 0.88f, 0.75f, 2.9f), Tail(0.5f, 0.02f, 0.01f, 2.9f); // 2を足した分は、夜に光る印
 		FShape S;
 		S.Body({ { 262, -22, 82, 18 }, { 250, -20, 96, 26 }, { 150, -14, 104, 32 }, { -140, -12, 104, 34 }, { -245, -14, 98, 30 }, { -262, -18, 86, 20 } },
 			[&](const FVector& P, const FVector& N) { return P.Z < -40 ? Dark : FMath::Abs(P.Y) > 48 && P.Z > -26 && P.Z < 4 && FMath::Abs(N.X) > 0.4 ? (P.X > 0 ? Light : Tail) : Paint; }, 20, 2, 5);
@@ -86,8 +87,8 @@ void FStreet::Begin(UWorld* World)
 	L.Tube(FVector(0, 0, -420), FVector(0, 0, -340), 18, Iron, 12, 8);
 	L.Tube(FVector(0, 0, -340), FVector(0, 0, 400), 9, Iron, 6, 8);
 	L.Tube(FVector(0, 0, 395), FVector(150, 0, 420), 6, Iron, 6, 6);
-	L.Box(FVector(165, 0, 412), FVector(38, 14, 7), FLinearColor(0.85f, 0.82f, 0.70f, 0.3f));
-	const int32 Lamp = AddMesh(A, L.Make(A), true);
+	L.Box(FVector(165, 0, 412), FVector(38, 14, 7), FLinearColor(0.85f, 0.70f, 0.42f, 2.3f));
+	const int32 Lamp = LampMesh = AddMesh(A, L.Make(A), true);
 
 	FShape M;
 	M.Box(FVector::ZeroVector, FVector(50, 50, 50), FLinearColor(0.62f, 0.62f, 0.58f, 0));
@@ -172,7 +173,33 @@ void FStreet::Begin(UWorld* World)
 	}
 	FirstPark = Things.Num();
 	for (int32 i = 0; i < PerPark * MaxParks; ++i) { Put(Trees[i % 2], FVector(0, 0, -50000), 0, TreeHalf, 0.45f); }
+	// 夜の地面の明かり。街灯の下と、車の前
+	UInstancedStaticMeshComponent* C = Meshes[AddMesh(A, LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Plane.Plane")), false)].Get();
+	C->SetMaterial(0, LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/M_Glow.M_Glow")));
+	Pools = C;
+	for (FThing& T : Things)
+	{
+		if (T.Mesh != Lamp && T.Mesh != Taxi && !MakeArrayView(Cars).Contains(T.Mesh)) { continue; }
+		T.Pool = C->AddInstance(FTransform::Identity, true);
+		SetPool(T, true);
+	}
 	UE_LOGF(LogTemp, Display, "SMASH street things=%d", Things.Num());
+}
+
+void FStreet::SetPool(const FThing& T, bool bOn)
+{
+	UInstancedStaticMeshComponent* C = Pools.Get();
+	if (!C || T.Pool == INDEX_NONE) { return; }
+	const bool bLamp = T.Mesh == LampMesh;
+	const FQuat Q = T.Home.GetRotation();
+	const FVector P = T.Home.GetLocation() + Q.GetUpVector() * (22 - T.Half.Z) + Q.GetForwardVector() * (bLamp ? 165 : 620);
+	C->UpdateInstanceTransform(T.Pool, FTransform(Q, P, !bOn ? FVector::ZeroVector : bLamp ? FVector(11, 11, 1) : FVector(8, 3.6, 1)), true, true, true);
+}
+
+void FStreet::SetNight(float Lit)
+{
+	for (auto& M : Meshes) { if (M.IsValid()) { M->SetCustomPrimitiveDataFloat(0, Lit); } }
+	if (Pools.IsValid()) { Pools->SetVisibility(Lit > 0); }
 }
 
 void FStreet::Reset()
@@ -181,6 +208,7 @@ void FStreet::Reset()
 	{
 		if (!T.bMoved) { continue; }
 		T.Now = T.Home; T.Vel = T.Spin = FVector::ZeroVector; T.bMoving = T.bMoved = false;
+		SetPool(T, true);
 		if (Meshes[T.Mesh].IsValid()) { Meshes[T.Mesh]->UpdateInstanceTransform(T.Index, T.Now, true, true, true); }
 	}
 	Moving.Reset();
@@ -218,7 +246,7 @@ void FStreet::Kick(const FVector& P, double Radius, double Speed)
 		T.Vel += (D.GetSafeNormal2D() * FMath::FRandRange(0.4f, 1.f) + FVector(0, 0, FMath::FRandRange(0.5f, 1.f))) * Speed * Fall / FMath::Sqrt(T.Heavy);
 		T.Spin += FMath::VRand() * FMath::FRandRange(1.5f, 6.f) * Fall;
 		T.Age = 0;
-		if (!T.bMoving) { T.bMoving = true; Moving.Add(i); Kicked += !T.bMoved; T.bMoved = true; }
+		if (!T.bMoving) { T.bMoving = true; Moving.Add(i); Kicked += !T.bMoved; if (!T.bMoved) { SetPool(T, false); } T.bMoved = true; }
 	}
 }
 

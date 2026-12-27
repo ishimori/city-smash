@@ -17,6 +17,14 @@ if not unreal.EditorAssetLibrary.does_asset_exist(P):
     power = node(unreal.MaterialExpressionPower, const_exponent=2.2)  # 頂点の色はsRGBで入ってくるので戻す
     link(vc, power, 'Base')
     rough = node(unreal.MaterialExpressionLinearInterpolate, const_a=0.8, const_b=0.12); link(vc, rough, 'Alpha', 'A')
+    # 夜に光る所（Shapes.cpp が模様の座標を1にした面。車のライト・街灯・橋の電球）。明るさは部品ごとの値0番で、昼は0
+    uv = node(unreal.MaterialExpressionTextureCoordinate)
+    mark = node(unreal.MaterialExpressionComponentMask, r=True, g=False, b=False, a=False); link(uv, mark, '')
+    lit = node(unreal.MaterialExpressionScalarParameter, parameter_name='Lit', default_value=0.0, use_custom_primitive_data=True, primitive_data_index=0)
+    a = node(unreal.MaterialExpressionMultiply); link(mark, a, 'A'); link(lit, a, 'B')
+    b = node(unreal.MaterialExpressionMultiply, const_b=5.0); link(a, b, 'A')
+    glow = node(unreal.MaterialExpressionMultiply); link(power, glow, 'A'); link(b, glow, 'B')
+    assert L.connect_material_property(glow, '', MP.MP_EMISSIVE_COLOR)
     assert L.connect_material_property(power, '', MP.MP_BASE_COLOR)
     assert L.connect_material_property(rough, '', MP.MP_ROUGHNESS)
     L.recompile_material(m)

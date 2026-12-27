@@ -79,7 +79,7 @@ void FDust::Tick(float Dt, const FVector& Eye, const FRotator& View)
 			}
 			// 目の前の煙は薄くして、画面をふさがないようにする
 			Data[0] = P.Amount * FMath::Min(1.f, P.Age / (P.Hot > 0 ? 0.04f : 0.25f)) * FMath::Square(1 - K) * FMath::Clamp((P.Far - 1500) / 3500, 0.f, 1.f);
-			Data[1] = P.Seed; Data[2] = P.Bright; Data[3] = P.Hot > 0 ? FMath::Clamp(1 - P.Age / P.Hot, 0.f, 1.f) : 0;
+			Data[1] = P.Seed; Data[2] = P.Bright * Light; Data[3] = P.Hot > 0 ? FMath::Clamp(1 - P.Age / P.Hot, 0.f, 1.f) : 0;
 		}
 		C->SetCustomData(i, MakeArrayView(Data, 4), false);
 	}

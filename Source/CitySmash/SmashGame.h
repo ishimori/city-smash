@@ -13,7 +13,6 @@ class ASmashGameMode : public AGameModeBase
 	GENERATED_BODY()
 public:
 	ASmashGameMode();
-	virtual void StartPlay() override;
 };
 
 /** ヘリを飛ばして撃つ。ふだんはマウスだけで操作し、Vで眺めるカメラ・キーボード操縦に切り替わる。 */
@@ -39,6 +38,16 @@ private:
 	UPROPERTY() TArray<TObjectPtr<AActor>> Parks;
 	void MakeTypes();
 	void MakeGround();
+	void MakeSky();
+	/** 0=昼 1=夕暮れ 2=夜。光と、街の明かり */
+	void SetHour(int32 Hour);
+	UPROPERTY() TObjectPtr<class ADirectionalLight> Sun;
+	UPROPERTY() TObjectPtr<class ASkyLight> Fill;
+	UPROPERTY() TObjectPtr<class USkyAtmosphereComponent> Atmos;
+	UPROPERTY() TObjectPtr<class UInstancedStaticMeshComponent> Bulbs; // 橋と対岸の明かり
+	UPROPERTY() TObjectPtr<class UPointLightComponent> HeliLamp;
+	TArray<FVector> BridgeLamps;
+	float Lit = 0; // 今の時間帯の、窓明かりの度合い
 	static FVector Lot(int32 i);
 	/** 本格的な計算で崩れている最中のビルの数 */
 	int32 NumBusy() const;

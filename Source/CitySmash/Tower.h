@@ -114,6 +114,8 @@ public:
 	void RememberPositions();
 	/** 外側だけの形の裏で、本物も描く（初めて壊れるときに一瞬黒くならないように、起動直後に描く準備をさせる） */
 	void Warm(bool bOn);
+	/** 窓明かり（0=昼は消えている、1=夜）。崩れ始めると、部屋ごとにばらばらに消える */
+	void SetLit(float Lit);
 	bool HasFallen() const { return bFallen; }
 	/** 固めた破片のうち、範囲に入っているものをまた動けるようにする */
 	void Thaw(const FBox& Area);
@@ -200,6 +202,7 @@ private:
 	bool bFallen = false;          // 一部でも倒れ始めた
 	bool bShoved = false;          // 隣に押されて倒れた
 	double LostKg = 0;
+	float Lit = 0;
 	float Load = 0;                // 隣から受けた力の積み重ね
 	float WakeTimer = 0, SettleTimer = 0, Age = 0, LastBreak = 0;
 	// 物理の計算側だけが触る（Num は表示用）

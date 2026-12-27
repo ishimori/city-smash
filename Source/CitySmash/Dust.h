@@ -12,6 +12,7 @@ public:
 	void Add(const FVector& Pos, const FVector& Vel, float Size, float Grow, float Life, float Amount, float Bright = 1, float Hot = 0);
 	/** 爆発の火花。落ちながら消える */
 	void Spark(const FVector& Pos, const FVector& Vel, float Life);
+	float Light = 1; // まわりの明るさ。夜は煙を暗くする（炎と火花はそのまま）
 	void Tick(float Dt, const FVector& Eye, const FRotator& View);
 	int32 Num() const { return Puffs.Num(); }
 

@@ -132,7 +132,24 @@ return float4(c, saturate(max(Char * smoothstep(0.5, 1.3, a), t * 3)));
     def mix(a, b):
         e = node(unreal.MaterialExpressionLinearInterpolate, const_a=a, const_b=b); link(glass, e, 'Alpha'); return e
     assert L.connect_material_property(skin, '', MP.MP_BASE_COLOR)
-    assert L.connect_material_property(glow, '', MP.MP_EMISSIVE_COLOR)
+    # 窓明かり。Lit=つける度合い（0=昼、1=夜）。減らすと、部屋ごとにばらばらに消える
+    lamps = '''
+if (Lit <= 0.001 || Glass <= 0.001) return 0;
+int st = (int)floor((UV.x + 0.5) / 2);
+float n = st == 2 ? 4 : st == 1 || st == 4 ? 2 : 3;
+float x = (UV.x - st * 2) * n;
+float h = frac(sin((floor(x) + 1) * 17.31 + Rnd * 311.7) * 43758.5453); // 模様と同じ部屋の番号
+float mean = st == 4 ? 0.85 : st == 2 ? 0.40 : 0.36;
+float on = lerp(step(frac(h * 57.3), mean * Lit), mean * Lit, saturate(fwidth(x) * 2 - 0.5)); // 遠くて部屋が見分けられないときは平均の明るさ
+float3 c = frac(h * 23.1) < (st == 2 ? 0.55 : 0.15) ? float3(0.62, 0.80, 1.0) : float3(1.0, 0.60, 0.24);
+return c * on * Glass * (0.45 + 0.85 * frac(h * 131.7)) * (st == 4 ? 1.5 : 1);
+'''
+    power = node(unreal.MaterialExpressionAdd)
+    link(node(unreal.MaterialExpressionPerInstanceCustomData, data_index=1, const_default_value=0.0), power, 'A'); link(cpd('Lit', 7), power, 'B')
+    rooms = node(unreal.MaterialExpressionCustom, code=lamps, output_type=unreal.CustomMaterialOutputType.CMOT_FLOAT3, inputs=[pin(n) for n in ('UV', 'Rnd', 'Lit', 'Glass')])
+    link(uv, rooms, 'UV'); link(vc, rooms, 'Rnd', 'A'); link(power, rooms, 'Lit'); link(glass, rooms, 'Glass')
+    shine = node(unreal.MaterialExpressionAdd); link(glow, shine, 'A'); link(rooms, shine, 'B')
+    assert L.connect_material_property(shine, '', MP.MP_EMISSIVE_COLOR)
     assert L.connect_material_property(mix(0.9, 0.14), '', MP.MP_ROUGHNESS)
     assert L.connect_material_property(mix(0.3, 0.9), '', MP.MP_SPECULAR)
     L.recompile_material(m)

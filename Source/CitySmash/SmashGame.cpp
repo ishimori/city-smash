@@ -48,6 +48,9 @@ public:
 	virtual bool HandleKeyUpEvent(FSlateApplication&, const FKeyEvent& E) override { return !E.IsCommandDown(); }
 };
 
+/** 向こう岸の丘（X、Y、広さ、高さ） */
+static const FVector4 Hills[] = { FVector4(-52000, -78000, 34000, 5200), FVector4(-6000, -90000, 42000, 7600), FVector4(46000, -76000, 30000, 4300) };
+
 static constexpr float Spacing = 3500; // ビルの間隔（隣の壁まで約14m）
 
 /** 線分が地面か水面に当たる位置（0〜1。当たらなければ2） */
@@ -69,33 +72,83 @@ static double HitGround(const FVector& A, const FVector& B)
 
 ASmashGameMode::ASmashGameMode() { DefaultPawnClass = ASmashPawn::StaticClass(); }
 
-void ASmashGameMode::StartPlay()
+/** 日・空・まわりの明るさと、夜だけの明かり */
+void ASmashPawn::MakeSky()
 {
-	Super::StartPlay();
 	UWorld* W = GetWorld();
-	ADirectionalLight* Sun = W->SpawnActor<ADirectionalLight>(FVector(0, 0, 20000), FRotator(-40, -135, 0));
+	Sun = W->SpawnActor<ADirectionalLight>(FVector(0, 0, 20000), FRotator(-40, -135, 0));
 	Sun->SetMobility(EComponentMobility::Movable);
-	Sun->SetActorRotation(FRotator(-38, -155, 0)); // 生成時の指定には標準の傾き（-46度）が足されて真上からの光になるので、後から決める
 	if (UDirectionalLightComponent* L = Cast<UDirectionalLightComponent>(Sun->GetLightComponent()))
 	{
-		L->SetIntensity(6);
-		L->SetLightColor(FLinearColor(1, 0.91f, 0.78f)); // 午後のあたたかい日ざし
 		L->SetAtmosphereSunLight(true);
 		L->SetDynamicShadowDistanceMovableLight(40000);
 	}
 	AActor* Sky = W->SpawnActor<AActor>();
-	USkyAtmosphereComponent* Atmos = NewObject<USkyAtmosphereComponent>(Sky);
+	Atmos = NewObject<USkyAtmosphereComponent>(Sky);
 	Sky->SetRootComponent(Atmos);
 	// 海面は高さ0より下なので、空の「地面」をずっと下げる（そのままだと日が当たらず真っ黒になる）
 	Atmos->TransformMode = ESkyAtmosphereTransformMode::PlanetTopAtComponentTransform;
 	Atmos->SetRelativeLocation(FVector(0, 0, -20000));
 	Atmos->RegisterComponent();
-	ASkyLight* Fill = W->SpawnActor<ASkyLight>();
+	Fill = W->SpawnActor<ASkyLight>();
 	Fill->GetLightComponent()->SetMobility(EComponentMobility::Movable);
 	Fill->GetLightComponent()->bRealTimeCapture = true;
-	Fill->GetLightComponent()->SetIntensity(1.6f);
-	Fill->GetLightComponent()->SetLightColor(FLinearColor(1.0f, 0.9f, 0.78f));
+
+	// 夜だけ見える、橋の電球と対岸の家の明かり
+	AActor* A = W->SpawnActor<AActor>();
+	UInstancedStaticMeshComponent* C = NewObject<UInstancedStaticMeshComponent>(A);
+	A->SetRootComponent(C);
+	C->SetMobility(EComponentMobility::Movable);
+	FShape S;
+	S.Box(FVector::ZeroVector, FVector(50, 50, 50), FLinearColor(1, 0.72f, 0.36f, 2.3f));
+	C->SetStaticMesh(S.Make(A));
+	C->SetCollisionProfileName(TEXT("NoCollision"));
+	C->SetCastShadow(false);
+	C->SetCustomPrimitiveDataFloat(0, 1);
+	C->RegisterComponent();
+	TArray<FTransform> At;
+	for (const FVector& P : BridgeLamps) { At.Add(FTransform(FQuat::Identity, P, FVector(1.5))); }
+	FRandomStream Rng(3);
+	for (const FVector4& H : Hills) for (int32 i = 0; i < 130; ++i)
+	{
+		// 街を向いた斜面の、下のほうほど多く
+		const double T = Rng.FRandRange(0.15f, 2.99f), Up = FMath::Square(Rng.FRand()) * 0.75 + 0.02, Out = FMath::Sqrt(1 - Up * Up);
+		At.Add(FTransform(FQuat::Identity, FVector(H.X + FMath::Cos(T) * Out * H.Z, H.Y + FMath::Sin(T) * Out * H.Z * 0.625, City::SeaZ + Up * H.W + 60), FVector(Rng.FRandRange(1.4f, 2.8f))));
+	}
+	C->AddInstances(At, false, true);
+	Bulbs = C;
+
+	// 夜でもヘリの形が分かるように、すぐ後ろの上から照らす小さな灯り
+	HeliLamp = NewObject<UPointLightComponent>(Heli);
+	HeliLamp->SetupAttachment(Heli->GetRootComponent());
+	HeliLamp->bUseInverseSquaredFalloff = false;
+	HeliLamp->LightFalloffExponent = 1.5f;
+	HeliLamp->SetIntensity(5); HeliLamp->SetAttenuationRadius(1500); HeliLamp->SetLightColor(FLinearColor(1, 0.86f, 0.66f)); HeliLamp->SetCastShadows(false);
+	HeliLamp->SetRelativeLocation(FVector(-450, 0, 550));
+	HeliLamp->RegisterComponent();
+}
+
+void ASmashPawn::SetHour(int32 Hour)
+{
+	struct FHour { FRotator Sun; float Power; FLinearColor Color; float Fill; FLinearColor FillColor; float Lit, Smoke; FLinearColor Sky; };
+	// 向きは、生成時の指定には標準の傾き（-46度）が足されて真上からの光になるので、後から決める
+	static const FHour Table[FLayout::Hours] = {
+		{ FRotator(-38, -155, 0), 6, FLinearColor(1, 0.91f, 0.78f), 1.6f, FLinearColor(1.0f, 0.9f, 0.78f), 0, 1, FLinearColor::White },       // 午後のあたたかい日ざし
+		{ FRotator(-11, -160, 0), 6.5f, FLinearColor(1, 0.72f, 0.50f), 4.5f, FLinearColor(0.70f, 0.70f, 1.05f), 0.55f, 0.62f, FLinearColor(1.9f, 1.0f, 1.05f) }, // 沈む前の低い日
+		{ FRotator(-42, -150, 0), 1.6f, FLinearColor(0.46f, 0.64f, 1), 3, FLinearColor(0.54f, 0.68f, 1), 0.85f, 0.30f, FLinearColor(0.9f, 0.85f, 0.75f) } };  // 月明かり
+	const FHour& H = Table[Hour];
+	Sun->SetActorRotation(H.Sun);
+	Sun->GetLightComponent()->SetIntensity(H.Power);
+	Sun->GetLightComponent()->SetLightColor(H.Color);
+	Fill->GetLightComponent()->SetIntensity(H.Fill);
+	Fill->GetLightComponent()->SetLightColor(H.FillColor);
 	Fill->GetLightComponent()->MarkRenderStateDirty();
+	Atmos->SetSkyLuminanceFactor(H.Sky);
+	Lit = H.Lit;
+	Dust.Light = H.Smoke;
+	Street.SetNight(H.Lit);
+	Bulbs->SetVisibility(H.Lit > 0);
+	HeliLamp->SetVisibility(Hour == 2);
 }
 
 ASmashPawn::ASmashPawn()
@@ -152,6 +205,7 @@ void ASmashPawn::BeginPlay()
 		UE_LOGF(LogTemp, Display, "SMASH score file: %ls", *File);
 		Board.Begin(File, !FParse::Param(Cmd, TEXT("Free")));
 	}
+	MakeSky();
 	CityNo = NextCity();
 	ResetTower();
 
@@ -280,8 +334,10 @@ void ASmashPawn::MakeGround()
 		const double Y = By + k * 520;
 		Cable(FVector(X, Y, Sag(X)), FVector(X + 1100, Y, Sag(X + 1100)), 1.6);
 		Cable(FVector(X, Y, Deck), FVector(X, Y, Sag(X) + 1), 0.6);
+		BridgeLamps.Add(FVector(X, Y + k * 90, Sag(X) + 110));
+		BridgeLamps.Add(FVector(X + 550, Y + k * 60, Deck + 330));
 	}
-	for (const FVector4& H : { FVector4(-52000, -78000, 34000, 5200), FVector4(-6000, -90000, 42000, 7600), FVector4(46000, -76000, 30000, 4300) })
+	for (const FVector4& H : Hills)
 	{
 		Keep.Add(SpawnShape(TEXT("/Engine/BasicShapes/Sphere.Sphere"), FVector(H.X, H.Y, City::SeaZ), FVector(H.Z / 50, H.Z / 80, H.W / 50), FLinearColor(0.20f, 0.33f, 0.24f), false));
 	}
@@ -345,13 +401,17 @@ void ASmashPawn::MakeTypes()
 
 int32 ASmashPawn::NextCity()
 {
-	// 自動確認では、指定がなければ今までと同じ街。続けて変えるときは次の番号
+	// 自動確認では、指定がなければ今までと同じ街。続けて変えるときは次の種類で、次の時間帯
 	const TCHAR* Cmd = FCommandLine::Get(); // bAuto は最初の街を建てた後に決まるので、ここでは引数を見る
 	FString Skip; int32 Fixed = 0;
 	const bool bGiven = FParse::Value(Cmd, TEXT("-City="), Fixed);
-	if (bGiven || FParse::Value(Cmd, TEXT("-Keys="), Skip) || FParse::Value(Cmd, TEXT("-Auto="), Skip) || FParse::Value(Cmd, TEXT("-Shots="), Skip)) { return CityNo < 0 ? Fixed : CityNo + 1; }
+	const bool bRandom = FParse::Param(Cmd, TEXT("RandomCity")); // 確認用：自動確認でも、遊ぶときと同じ選び方をする
+	if (!bRandom && (bGiven || FParse::Value(Cmd, TEXT("-Keys="), Skip) || FParse::Value(Cmd, TEXT("-Auto="), Skip) || FParse::Value(Cmd, TEXT("-Shots="), Skip)))
+	{
+		return CityNo < 0 ? Fixed : FLayout::Themes * (FLayout::Hours + (FLayout::Hour(CityNo) + 1) % FLayout::Hours) + (CityNo + 1) % FLayout::Themes;
+	}
 	int32 No = 0;
-	do { No = 1 + (int32)((FDateTime::Now().GetTicks() / 10 + FMath::RandHelper(1 << 20)) % 1000003); } while (Recent.Contains(No % FLayout::Themes));
+	do { No = 1 + (int32)((FDateTime::Now().GetTicks() / 10 + FMath::RandHelper(1 << 20)) % 1000003); } while (Recent.Contains(No % FLayout::Themes) || (CityNo > 0 && FLayout::Hour(No) != (FLayout::Hour(CityNo) + 1) % FLayout::Hours)); // 街が変わるたびに、昼・夕暮れ・夜と進む
 	Recent.Add(No % FLayout::Themes);
 	if (Recent.Num() > 5) { Recent.RemoveAt(0); }
 	return No;
@@ -390,6 +450,10 @@ void ASmashPawn::ResetTower()
 		bFirst = false;
 	}
 	const FLayout Map = FLayout::Make(CityNo);
+	int32 Hour = FLayout::Hour(CityNo);
+	FParse::Value(FCommandLine::Get(), TEXT("-Hour="), Hour); // 確認用
+	Hour = FMath::Clamp(Hour, 0, FLayout::Hours - 1);
+	SetHour(Hour);
 	const TArray<int32>& Plan = Map.Type;
 	int32 Num = Plan.Num();
 	FParse::Value(FCommandLine::Get(), TEXT("-Towers="), Num);
@@ -405,7 +469,7 @@ void ASmashPawn::ResetTower()
 		C->SetMobility(EComponentMobility::Movable);
 		C->SetStaticMesh(T->Shell);
 		C->SetCollisionProfileName(TEXT("NoCollision"));
-		C->SetNumCustomDataFloats(1); // 壁の色合い
+		C->SetNumCustomDataFloats(2); // 壁の色合い、窓明かり
 		C->RegisterComponent();
 		Shells.Add(C);
 	}
@@ -419,11 +483,13 @@ void ASmashPawn::ResetTower()
 		ATower* T = GetWorld()->SpawnActor<ATower>(Lot(i), FRotator::ZeroRotator);
 		T->Build(Types[Plan[i]], Tuning);
 		T->Paint(Map.Shade[i]);
+		T->SetLit(Lit);
 		if (bShell)
 		{
 			UInstancedStaticMeshComponent* C = Shells[Plan[i]];
 			const int32 n = C->AddInstance(FTransform(Lot(i)), true);
 			C->SetCustomDataValue(n, 0, Map.Shade[i], true);
+			C->SetCustomDataValue(n, 1, Lit, true);
 			T->HideBehind(C, n);
 		}
 		Towers.Add(T);
@@ -456,7 +522,8 @@ void ASmashPawn::ResetTower()
 		HeliPos = FVector(11000, City::RowY(City::Rows - 1) + 13500, 13500 + (City::Rows - 1) * City::Step);
 		Aim = HeliRot = FRotator(-19, -117, 0); // 日の当たる側が見える向き
 		HeliVel = FVector::ZeroVector; bMoving = false;
-		Announce(Map.Name);
+		static const TCHAR* When[FLayout::Hours] = { TEXT("昼"), TEXT("夕暮れ"), TEXT("夜") };
+		Announce(FString::Printf(TEXT("%s（%s）"), Map.Name, When[Hour]));
 	}
 	SeenCity = CityNo;
 	// 建て直した壁の中に閉じ込められないように、ビルの外へ出す
@@ -467,7 +534,7 @@ void ASmashPawn::ResetTower()
 			HeliPos.Z = T->GetActorLocation().Z + T->Height() + 1200; HeliVel = FVector::ZeroVector;
 		}
 	}
-	UE_LOGF(LogTemp, Display, "SMASH reset city=%d %ls towers=%d %.2fs", CityNo, Map.Name, Towers.Num(), FPlatformTime::Seconds() - T0);
+	UE_LOGF(LogTemp, Display, "SMASH reset city=%d %ls hour=%d towers=%d %.2fs", CityNo, Map.Name, Hour, Towers.Num(), FPlatformTime::Seconds() - T0);
 }
 
 bool ASmashPawn::Trace(const FVector& A, const FVector& B, float& OutT, bool bStandingOnly, ATower** Which) const

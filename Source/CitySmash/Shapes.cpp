@@ -124,8 +124,9 @@ UStaticMesh* FShape::Make(UObject* Outer, const TCHAR* Material) const
 			Ids[k] = D.CreateVertexInstance(Id);
 			FVector T, B; X.N.FindBestAxisVectors(T, B);
 			Normals[Ids[k]] = FVector3f(X.N); Tangents[Ids[k]] = FVector3f(T); Signs[Ids[k]] = 1;
-			Colors[Ids[k]] = FVector4f(X.C.R, X.C.G, X.C.B, X.C.A);
-			UVs.Set(Ids[k], 0, X.UV);
+			const bool bGlow = X.C.A > 1.5f; // 夜に光る所は、模様の座標を1にして素材へ伝える
+			Colors[Ids[k]] = FVector4f(X.C.R, X.C.G, X.C.B, bGlow ? X.C.A - 2 : X.C.A);
+			UVs.Set(Ids[k], 0, bGlow ? FVector2f(1, 0) : X.UV);
 		}
 		D.CreateTriangle(Group, Ids);
 	}
