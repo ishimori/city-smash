@@ -12,7 +12,7 @@
 #include "Widgets/Text/STextBlock.h"
 
 static const FLinearColor White(1, 1, 1), Orange(1, 0.55f, 0.1f), Pale(0.75f, 0.80f, 0.85f);
-const FScoreBoard::FArm FScoreBoard::Arm[] = { { TEXT("ミサイル"), 0, MaxAmmo }, { TEXT("レーザー"), 1000000, 3 }, { TEXT("クラスター爆弾"), 2500000, 2 } };
+const FScoreBoard::FArm FScoreBoard::Arm[] = { { TEXT("ミサイル"), 0, MaxAmmo }, { TEXT("レーザー"), 600000, 3 }, { TEXT("クラスター爆弾"), 1500000, 2 }, { TEXT("衛星からの一撃"), 3000000, 1 } };
 static FText Num(int64 N, const TCHAR* Unit) { return FText::FromString(FText::AsNumber(N).ToString() + Unit); }
 
 void FScoreBoard::Begin(const FString& InSaveFile, bool bInChallenge)

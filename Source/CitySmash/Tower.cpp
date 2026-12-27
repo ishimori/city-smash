@@ -210,6 +210,7 @@ void FTuning::Load()
 	Get(TEXT("ClusterCount"), ClusterCount); ClusterCount = FMath::Clamp(ClusterCount, 1.f, 40.f);
 	Get(TEXT("ClusterWide"), ClusterWide);
 	Get(TEXT("ClusterSize"), ClusterSize);
+	Get(TEXT("OrbitWide"), OrbitWide);
 	Get(TEXT("MovingMax"), MovingMax);
 }
 
@@ -637,6 +638,7 @@ void ATower::Blast(const FVector& Center, const FVector& Dir, float PushScale, f
 	const TArray<FTransform3f>& CS = Poses();
 	FRandomStream Rng(FMath::Rand());
 	TArray<int32> Hit, Shatter, Push;
+	const bool bJam = NumMoving() > 1000; // すでに破片だらけなら、外して飛ばすだけにして、細かくは砕かない（重くなりすぎるため）
 	for (int32 e = 0; e < Elements.Num(); ++e)
 	{
 		const FElement& E = Elements[e];
@@ -650,7 +652,7 @@ void ATower::Blast(const FVector& Center, const FVector& Dir, float PushScale, f
 		{
 			Push.Add(e);
 			if (!E.bReleased) { Hit.Add(e); }
-			if (D < R * 0.75f) { Shatter.Add(e); }
+			if (D < R * 0.75f && !bJam) { Shatter.Add(e); }
 		}
 	}
 	Break(Hit, {});
@@ -845,7 +847,9 @@ void ATower::Settle()
 	// 動く破片が多いときは、山の中で止まりかけている破片を早めに固める。0.25秒おきに続けて遅いことが条件なので、落ちている途中のものは当てはまらない
 	static const bool bEarly = !FParse::Param(FCommandLine::Get(), TEXT("LateSettle"));
 	const float Busy = bEarly ? FMath::Clamp((Frozen->Moving.load() - 900) / 900.f, 0.f, 1.f) : 0;
-	Solver->EnqueueCommandImmediate([Solver, Proxy, NumBones, bChunks, Busy, Store = Frozen]()
+	// とても多いとき（1,500個〜）は、ゆっくり転がっているだけの破片も固める。調べる間隔も半分なので、3回続けて（0.24秒）遅いことを条件にして、投げ上がった頂点で止まらないようにする
+	const float Jam = bEarly ? FMath::Clamp((Frozen->Moving.load() - 1500) / 400.f, 0.f, 1.f) : 0;
+	Solver->EnqueueCommandImmediate([Solver, Proxy, NumBones, bChunks, Busy, Jam, Store = Frozen]()
 	{
 		TSet<int32> Seen; int32 Moving = 0;
 		for (int32 b = 1; b < NumBones; ++b)
@@ -859,10 +863,10 @@ void ATower::Settle()
 			++Moving;
 			const bool bChunk = P != Own;
 			if (bChunk && !bChunks) { Store->Still.Remove(Id); continue; }
-			const float V = bChunk ? 10 : FMath::Lerp(35.f, 90.f, Busy), W = bChunk ? 0.03f : FMath::Lerp(0.5f, 1.5f, Busy);
+			const float V = bChunk ? 10 : FMath::Lerp(35.f, 90.f, Busy) + 130 * Jam, W = bChunk ? 0.03f : FMath::Lerp(0.5f, 1.5f, Busy) + 2.5f * Jam;
 			if (P->GetV().SizeSquared() > V * V || P->GetW().SizeSquared() > W * W) { Store->Still.Remove(Id); continue; }
 			int32& N = Store->Still.FindOrAdd(Id);
-			if (++N < (bChunk ? 6 : Busy > 0.5f ? 2 : 3)) { continue; }
+			if (++N < (bChunk ? (Jam > 0 ? 12 : 6) : Jam <= 0 && Busy > 0.5f ? 2 : 3)) { continue; }
 			Store->Still.Remove(Id);
 			Solver->GetEvolution()->SetParticleObjectState(P, Chaos::EObjectStateType::Kinematic);
 			P->SetV(Chaos::FVec3(0)); P->SetW(Chaos::FVec3(0));
@@ -972,7 +976,7 @@ void ATower::Tick(float Dt)
 	WakeTimer += Dt;
 	Age += Dt; SettleTimer += Dt;
 	if (bLight) { StepLight(Dt); }
-	else if (bTouched && SettleTimer > 0.25f && !FParse::Param(FCommandLine::Get(), TEXT("NoSettle"))) { SettleTimer = 0; Settle(); }
+	else if (bTouched && SettleTimer > (Frozen->Moving.load() > 1500 ? 0.12f : 0.25f) && !FParse::Param(FCommandLine::Get(), TEXT("NoSettle"))) { SettleTimer = 0; Settle(); }
 	if (!bTouched && WakeTimer > 0.1f) { WakeTimer = 0; ReadState(); bTouched = NumReleased() > 0; if (bTouched) { Reveal(); } }
 	for (int32 i = Pending.Num() - 1; i >= 0; --i)
 	{

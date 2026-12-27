@@ -47,6 +47,17 @@ private:
 	void UpdateClusters(float Dt);
 	struct FCluster { TObjectPtr<AActor> Actor; FVector Path[4]; FVector Target, Trail; float Age = 0; };
 	TArray<FCluster> Clusters;
+	/** 空から光の柱を落とし、衝撃波を広げる */
+	void FireOrbit(const FVector& From, const FVector& Dir);
+	void UpdateOrbits(float Dt);
+	/** 撃った向きの先にある場所。空を狙ったときは、その方向の街の上 */
+	FVector Mark(const FVector& From, const FVector& Dir) const;
+	/** Beam[0〜2]=狙いを定める細い光、Beam[3〜5]=柱の芯・光・もや */
+	struct FOrbit { TWeakObjectPtr<AActor> Beam[6]; TWeakObjectPtr<class UMaterialInstanceDynamic> Paint[6]; FVector Target; float Age = 0, Ring = 0; bool bStruck = false; TArray<TWeakObjectPtr<ATower>> Ahead; };
+	TArray<FOrbit> Orbits;
+	UPROPERTY() TObjectPtr<class UMaterialInterface> PillarPaint;
+	/** 光の棒を1本。Aの側からBの側へ向けて、太さRadius、明るさPower */
+	void SetRod(AActor* A, class UMaterialInstanceDynamic* M, const FVector& P, const FVector& Q, double Radius, float Power);
 	void AutoTest(float Dt);
 	void UpdateChain(float Dt, float Real);
 	void MakeHeli();

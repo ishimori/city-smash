@@ -1,14 +1,15 @@
-# 光の線（レーザー）の素材を作る。明るさは Power、色は Color で変える。
+# 光の線の素材を作る。M_Beam=レーザー（手前のビルにも重ねて見せる）、M_Pillar=衛星からの柱（手前のビルに隠れる）。明るさは Power、色は Color で変える。
 # 直したら Tools/make_assets.sh で作り直す。結果は Content に保存済み
-import unreal
-P = '/Game/M_Beam'
+import os, unreal
+NAME = os.environ.get('ASSET', 'M_Beam')
+P = '/Game/' + NAME
 L = unreal.MaterialEditingLibrary
 MP = unreal.MaterialProperty
 if not unreal.EditorAssetLibrary.does_asset_exist(P):
-    m = unreal.AssetToolsHelpers.get_asset_tools().create_asset('M_Beam', '/Game', unreal.Material, unreal.MaterialFactoryNew())
+    m = unreal.AssetToolsHelpers.get_asset_tools().create_asset(NAME, '/Game', unreal.Material, unreal.MaterialFactoryNew())
     m.set_editor_property('blend_mode', unreal.BlendMode.BLEND_ADDITIVE)
     m.set_editor_property('shading_model', unreal.MaterialShadingModel.MSM_UNLIT)
-    m.set_editor_property('disable_depth_test', True)  # 貫いている所が、ビルの向こうでも見えるように
+    m.set_editor_property('disable_depth_test', NAME == 'M_Beam')  # 貫いている所が、ビルの向こうでも見えるように
     def node(cls, **props):
         e = L.create_material_expression(m, cls, 0, 0)
         for k, v in props.items(): e.set_editor_property(k, v)
@@ -35,4 +36,4 @@ return pow(saturate(dot(c, Face)), 1.8) * (abs(dot(Face, A)) < 0.9 ? 1 : 0) * fl
     assert L.connect_material_property(b, '', MP.MP_EMISSIVE_COLOR)
     L.recompile_material(m)
     unreal.EditorAssetLibrary.save_asset(P)
-unreal.log('M_Beam ready')
+unreal.log(NAME + ' ready')

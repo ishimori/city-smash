@@ -333,6 +333,8 @@ void ASmashPawn::ResetTower()
 	Missiles.Reset();
 	for (FCluster& C : Clusters) { if (C.Actor) { C.Actor->Destroy(); } }
 	Clusters.Reset();
+	for (FOrbit& O : Orbits) { O.Age = 99; }
+	UpdateOrbits(0);
 	Seconds.Reset();
 	for (FBeam& B : Beams) { B.Age = 99; }
 	UpdateBeams(0);
@@ -422,10 +424,12 @@ void ASmashPawn::Fire(const FVector& From, const FVector& Dir)
 {
 	if (Board.Now() == FScoreBoard::EWeapon::Laser && Beams.Num() && Beams.Last().Age < BeamHold) { return; } // 光が出ている間は、次を撃てない
 	if (Board.Now() == FScoreBoard::EWeapon::Cluster && Clusters.Num()) { return; } // 上がっている間も、次のクラスターは撃てない
+	if (Board.Now() == FScoreBoard::EWeapon::Orbit && Orbits.Num()) { return; } // 柱が消えるまで、次は撃てない
 	FScoreBoard::EWeapon Weapon;
 	if (!Board.Spend(Weapon)) { return; }
 	if (Weapon == FScoreBoard::EWeapon::Laser) { FireLaser(From, Dir); return; }
 	if (Weapon == FScoreBoard::EWeapon::Cluster) { FireCluster(From, Dir); return; }
+	if (Weapon == FScoreBoard::EWeapon::Orbit) { FireOrbit(From, Dir); return; }
 	FMissile M;
 	M.Pos = From;
 	M.Vel = Dir * Tuning.MissileSpeed;
@@ -442,12 +446,8 @@ static constexpr float RiseTime = 1.5f, BombFall = 6000; // 上がって分か�
 
 void ASmashPawn::FireCluster(const FVector& From, const FVector& Dir)
 {
-	// 狙った場所。空を狙ったときは、その方向の街の上
-	FVector End = From + Dir * 40000;
-	float T = 2; Trace(From, End, T);
-	const double Hit = FMath::Min((double)T, HitGround(From, End));
 	FCluster C;
-	C.Target = FMath::Lerp(From, End, FMath::Min(1.0, Hit));
+	C.Target = Mark(From, Dir);
 	const FVector Ahead = (C.Target - From).GetSafeNormal2D();
 	// 分かれる高さ：まわりのビルより上で、画面の上のほうに見える高さ
 	double Low = C.Target.Z + 3000;
@@ -488,31 +488,37 @@ void ASmashPawn::UpdateClusters(float Dt)
 		if (T < 1) { continue; }
 
 		// 分かれる。立っているビルを近い順に狙い、余りは散らして落とす
-		TArray<ATower*> Near;
-		for (ATower* X : Towers) { if (!X->HasFallen() && FVector::DistXY(X->GetActorLocation(), C.Target) < Tuning.ClusterWide) { Near.Add(X); } }
+		TArray<ATower*> Near; double Used = 1;
+		for (double Reach : { 1.0, 2.0 }) // 範囲に立っているビルが少なければ、2倍まで広げて探す
+		{
+			Near.Reset();
+			for (ATower* X : Towers) { if (!X->HasFallen() && FVector::DistXY(X->GetActorLocation(), C.Target) < Tuning.ClusterWide * Reach) { Near.Add(X); } }
+			Used = Reach;
+			if (Near.Num() >= 4) { break; }
+		}
 		Near.Sort([&](const ATower& A, const ATower& B) { return FVector::DistSquaredXY(A.GetActorLocation(), C.Target) < FVector::DistSquaredXY(B.GetActorLocation(), C.Target); });
 		const int32 Num = FMath::RoundToInt32(Tuning.ClusterCount);
 		for (int32 k = 0; k < Num; ++k)
 		{
 			const bool bRoof = k < Near.Num() * 2;
-			FVector Mark;
+			FVector Spot;
 			if (bRoof)
 			{
 				ATower* X = Near[k % Near.Num()];
 				const FVector2D Half = X->HalfAt(X->Height() * 0.9);
 				const double Off = k < Near.Num() ? 0.25 : 0.8; // 2周目は端のほうへ
-				Mark = X->GetActorLocation() + FVector(Half.X * FMath::FRandRange(-Off, Off), Half.Y * FMath::FRandRange(-Off, Off), X->Height());
+				Spot = X->GetActorLocation() + FVector(Half.X * FMath::FRandRange(-Off, Off), Half.Y * FMath::FRandRange(-Off, Off), X->Height());
 			}
 			else
 			{
 				const double A = FMath::FRand() * 2 * PI, R = Tuning.ClusterWide * FMath::Sqrt(FMath::FRand());
-				Mark = C.Target + FVector(FMath::Cos(A) * R, FMath::Sin(A) * R, 0);
-				Mark.Z = City::Surface(Mark.Y);
+				Spot = C.Target + FVector(FMath::Cos(A) * R, FMath::Sin(A) * R, 0);
+				Spot.Z = City::Surface(Spot.Y);
 			}
 			const double Fly = 0.95 + 0.085 * k;
 			FMissile M;
 			M.Pos = M.Trail = Pos;
-			M.Vel = (Mark - Pos) / Fly + FVector(0, 0, 0.5 * BombFall * Fly);
+			M.Vel = (Spot - Pos) / Fly + FVector(0, 0, 0.5 * BombFall * Fly);
 			M.bBomb = true; M.bMain = k < Near.Num();
 			M.Actor = SpawnMesh(MissileMesh);
 			M.Actor->SetActorLocationAndRotation(Pos, M.Vel.Rotation());
@@ -524,10 +530,136 @@ void ASmashPawn::UpdateClusters(float Dt)
 		for (int32 k = 0; k < 14; ++k) { const FVector V = FMath::VRand(); Dust.Add(Pos + V * 200, V * 900, 400, 900, 1.4f, 1, 0.8f, FMath::FRandRange(0.3f, 0.8f)); }
 		Sound->Play(ESmash::Boom, Tuning.Volume * 0.3f, 5000);
 		Sound->Play(ESmash::Fall, Tuning.Volume);
-		UE_LOGF(LogTemp, Display, "SMASH split t=%.2f towers=%d bombs=%d", AutoTime, Near.Num(), Num);
+		UE_LOGF(LogTemp, Display, "SMASH split t=%.2f towers=%d bombs=%d reach=%.0f", AutoTime, Near.Num(), Num, Used);
 		Keep.Remove(C.Actor);
 		C.Actor->Destroy();
 		Clusters.RemoveAt(i);
+	}
+}
+
+FVector ASmashPawn::Mark(const FVector& From, const FVector& Dir) const
+{
+	const FVector End = From + Dir * 40000;
+	float T = 2; Trace(From, End, T);
+	return FMath::Lerp(From, End, FMath::Min3(1.0, (double)T, HitGround(From, End)));
+}
+
+static constexpr float AimTime = 1.6f, PillarHold = 2.4f, RingTime = 2.4f; // 狙いを定める秒数、柱が立っている秒数（どちらも音の MakeOrbit と合わせる）、衝撃波が広がりきる秒数
+
+void ASmashPawn::FireOrbit(const FVector& From, const FVector& Dir)
+{
+	FOrbit O;
+	O.Target = Mark(From, Dir);
+	O.Target.Z = City::Surface(O.Target.Y);
+	const FLinearColor Colors[] = { FLinearColor(1, 0.35f, 0.08f), FLinearColor(1, 0.92f, 0.72f), FLinearColor(1, 0.50f, 0.10f), FLinearColor(0.85f, 0.20f, 0.05f) };
+	for (int32 k = 0; k < 6; ++k)
+	{
+		AActor* A = SpawnShape(TEXT("/Engine/BasicShapes/Cylinder.Cylinder"), O.Target, FVector(0.01), FLinearColor::White, false);
+		UStaticMeshComponent* C = Cast<AStaticMeshActor>(A)->GetStaticMeshComponent();
+		UMaterialInstanceDynamic* M = UMaterialInstanceDynamic::Create(PillarPaint, A);
+		M->SetVectorParameterValue(TEXT("Color"), Colors[FMath::Max(0, k - 2)]);
+		M->SetScalarParameterValue(TEXT("Power"), 0);
+		C->SetMaterial(0, M);
+		C->SetCastShadow(false);
+		O.Beam[k] = A; O.Paint[k] = M;
+	}
+	for (ATower* X : Towers) { if (FVector::DistXY(X->GetActorLocation(), O.Target) < Tuning.OrbitWide) { O.Ahead.Add(X); } }
+	UE_LOGF(LogTemp, Display, "SMASH orbit t=%.2f towers=%d", AutoTime, O.Ahead.Num());
+	Orbits.Add(O);
+	Sound->Play(ESmash::Orbit, Tuning.Volume);
+}
+
+void ASmashPawn::SetRod(AActor* A, UMaterialInstanceDynamic* M, const FVector& P, const FVector& Q, double Radius, float Power)
+{
+	if (!A || !M) { return; }
+	const FVector Way = (Q - P).GetSafeNormal();
+	A->SetActorLocationAndRotation((P + Q) / 2, FRotationMatrix::MakeFromZ(Way).ToQuat());
+	A->SetActorScale3D(FVector(Radius / 50, Radius / 50, FVector::Dist(P, Q) / 100));
+	M->SetScalarParameterValue(TEXT("Power"), Power);
+	M->SetVectorParameterValue(TEXT("Axis"), FLinearColor(Way.X, Way.Y, Way.Z, 0));
+}
+
+void ASmashPawn::UpdateOrbits(float Dt)
+{
+	for (int32 i = Orbits.Num() - 1; i >= 0; --i)
+	{
+		FOrbit& O = Orbits[i];
+		O.Age += O.Age < AimTime + PillarHold ? Dt : FMath::Max<float>(Dt, FApp::GetDeltaTime()); // 余韻はスロー中も音と同じ速さで消える
+		const float S = O.Age - AimTime, After = FMath::Max(0.f, S - PillarHold);
+		if (After > 2.8f)
+		{
+			for (TWeakObjectPtr<AActor>& A : O.Beam) { if (A.IsValid()) { A->Destroy(); } }
+			Orbits.RemoveAt(i);
+			continue;
+		}
+		const FVector Sky = FVector(0, 0, 70000), Foot = O.Target - FVector(0, 0, 100);
+		// 狙い：3本の細い光が、回りながら真ん中へ集まる
+		const float U = FMath::Clamp(O.Age / AimTime, 0.f, 1.f);
+		for (int32 k = 0; k < 3; ++k)
+		{
+			const double A = k * 2 * PI / 3 + 5 * U * U, R = 5200 * FMath::Square(1 - U);
+			const FVector P = Foot + FVector(FMath::Cos(A) * R, FMath::Sin(A) * R, 0);
+			SetRod(O.Beam[k].Get(), O.Paint[k].Get(), P + Sky, P, 70 + 60 * U, S < 0 ? FMath::Min(1.f, O.Age * 5) * (1.6f + 3 * U) : 0);
+		}
+		if (S < 0) { continue; }
+
+		// 柱：一気に太くなり、立ち続け、芯から先に細くなって消える
+		const float Rise = FMath::Min(1.f, S / 0.09f), Burst = 1 + 0.5f * FMath::Exp(-S * 5), Breath = 1 + 0.03f * FMath::Sin(S * 19);
+		const float Radius[] = { 620, 1500, 2900 }, Peak[] = { 4, 1.5f, 0.38f }, Tail[] = { 0.8f, 1.7f, 2.8f }, Shrink[] = { 0.95f, 0.65f, -0.2f };
+		for (int32 k = 0; k < 3; ++k)
+		{
+			const float K = FMath::Min(1.f, After / Tail[k]);
+			SetRod(O.Beam[k + 3].Get(), O.Paint[k + 3].Get(), Foot + Sky, Foot, Radius[k] * Rise * Burst * Breath * (1 - Shrink[k] * FMath::Sqrt(K)), Peak[k] * Rise * FMath::Square(1 - K));
+		}
+		if (!O.bStruck)
+		{
+			O.bStruck = true;
+			// 落ちた所を照らす光。画面全体は光らせない
+			AActor* Lamp = GetWorld()->SpawnActor<AActor>();
+			UPointLightComponent* L = NewObject<UPointLightComponent>(Lamp);
+			Lamp->SetRootComponent(L);
+			L->SetMobility(EComponentMobility::Movable);
+			L->bUseInverseSquaredFalloff = false;
+			L->LightFalloffExponent = 3;
+			L->SetIntensity(12); L->SetAttenuationRadius(15000); L->SetLightColor(FLinearColor(1, 0.62f, 0.28f)); L->SetCastShadows(false);
+			L->RegisterComponent();
+			Lamp->SetActorLocation(O.Target + FVector(0, 0, 5000));
+			Flashes.Add({ Lamp, 0, 12, 4.2f });
+			for (int32 k = 0; k < 70; ++k) { Dust.Spark(O.Target + FVector(0, 0, FMath::FRandRange(200.f, 6000.f)), (FMath::VRand() + FVector(0, 0, 0.5)) * FMath::FRandRange(3000.f, 9000.f), 1.5f); }
+		}
+
+		// 衝撃波：届いた順に、真ん中は上から下まで砕き、外側は外へ倒す
+		const float Before = O.Ring;
+		O.Ring = Tuning.OrbitWide * FMath::Min(1.f, FMath::Pow(S / RingTime, 0.75f));
+		if (O.Ring <= Before) { continue; }
+		for (int32 k = O.Ahead.Num() - 1; k >= 0; --k)
+		{
+			ATower* X = O.Ahead[k].Get();
+			if (!X) { O.Ahead.RemoveAtSwap(k); continue; }
+			const FVector Base = X->GetActorLocation(), Out = (Base - O.Target).GetSafeNormal2D();
+			const double Far = FVector::DistXY(Base, O.Target);
+			if (Far > O.Ring) { continue; }
+			O.Ahead.RemoveAtSwap(k);
+			if (!X->IsBusy()) { X->GoLight(); }
+			X->bShot = true;
+			X->Thaw(FBox::BuildAABB(Base, FVector(3000, 3000, 20000)));
+			if (Far < 3600) { X->Blast(Base + FVector(0, 0, X->Height()), FVector(0, 0, -1), 1.3f, 1.5f, X->Height()); continue; }
+			const float Weak = Far / Tuning.OrbitWide; // 遠いほど弱い
+			const FVector Face = Base - Out * X->Depth(Out, Base.Z + 500) * 0.3;
+			X->Blast(Face + FVector(0, 0, X->Height() * 0.22), Out, 1.2f, 1.5f - 0.4f * Weak);
+			X->Blast(Face + FVector(0, 0, X->Height() * 0.62), Out, 1.4f, 1.2f - 0.4f * Weak);
+		}
+		// 地面を走る土煙の輪
+		const int32 Num = FMath::Min(24, FMath::CeilToInt32((O.Ring - Before) / 90));
+		for (int32 k = 0; k < Num && Tuning.Dust > 0; ++k)
+		{
+			const double A = FMath::FRand() * 2 * PI;
+			const FVector Out(FMath::Cos(A), FMath::Sin(A), 0);
+			FVector P = O.Target + Out * FMath::FRandRange(Before, O.Ring);
+			P.Z = City::Surface(P.Y) + FMath::FRandRange(150.f, 700.f);
+			Dust.Add(P, Out * FMath::FRandRange(1200.f, 2600.f) + FVector(0, 0, FMath::FRandRange(200.f, 900.f)), 900, FMath::FRandRange(900.f, 1500.f), 3.2f, 0.9f * Tuning.Dust, 0.95f, FMath::FRand() < 0.25f ? 0.5f : 0.f);
+		}
+		Street.Kick(O.Target, O.Ring, 3000);
 	}
 }
 
@@ -646,6 +778,7 @@ void ASmashPawn::UpdateMissiles(float Dt)
 {
 	UpdateBeams(Dt);
 	UpdateClusters(Dt);
+	UpdateOrbits(Dt);
 	for (int32 i = Missiles.Num() - 1; i >= 0; --i)
 	{
 		FMissile& M = Missiles[i];
@@ -978,6 +1111,7 @@ void ASmashPawn::MakeHeli()
 	H.Body({ { 0, 0, 14, 14 }, { 150, 0, 24, 24 }, { 500, 0, 64, 64 }, { 800, 0, 93, 93 }, { 1000, 0, 100, 100 } }, [](const FVector&, const FVector&) { return FLinearColor::White; }, 32, 5);
 	BeamHead = H.Make(this, TEXT("/Game/M_Beam.M_Beam"));
 	BeamPaint = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/M_Beam.M_Beam"));
+	PillarPaint = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/M_Pillar.M_Pillar"));
 
 	Heli = GetWorld()->SpawnActor<AActor>();
 	auto Part = [&](USceneComponent* To, UStaticMesh* Mesh, const FVector& P)
@@ -1334,11 +1468,11 @@ void ASmashPawn::WarmUp(float Real)
 			if ((To.GetSafeNormal2D() | Ahead.GetSafeNormal2D()) > 0.9 && To.Size2D() > Best) { Best = To.Size2D(); WarmTower = X; }
 		}
 		if (WarmTower.IsValid()) { WarmTower->Warm(true); }
-		for (int32 k = 0; k < 2; ++k)
+		for (int32 k = 0; k < 3; ++k)
 		{
-			AActor* A = k ? SpawnMesh(BeamHead) : SpawnShape(TEXT("/Engine/BasicShapes/Cylinder.Cylinder"), HeliPos, FVector(1), FLinearColor::White, false);
+			AActor* A = k == 1 ? SpawnMesh(BeamHead) : SpawnShape(TEXT("/Engine/BasicShapes/Cylinder.Cylinder"), HeliPos, FVector(1), FLinearColor::White, false);
 			UStaticMeshComponent* C = Cast<AStaticMeshActor>(A)->GetStaticMeshComponent();
-			UMaterialInstanceDynamic* M = UMaterialInstanceDynamic::Create(BeamPaint, A);
+			UMaterialInstanceDynamic* M = UMaterialInstanceDynamic::Create(k == 2 ? PillarPaint : BeamPaint, A);
 			M->SetScalarParameterValue(TEXT("Power"), 0);
 			C->SetMaterial(0, M);
 			C->SetCastShadow(false);
@@ -1386,8 +1520,8 @@ void ASmashPawn::Tick(float Dt)
 	}
 	// 倒れるビルが空中で折れた瞬間に、自動で少しの間スローにする
 	AutoSlowLeft -= Real; AutoSlowWait -= Real;
-	// レーザーの光が出ている間と、クラスターが降り終わるまではスローにしない（長引いて、音とずれるため）
-	const bool bBusy = (Beams.Num() && Beams.Last().Age < BeamHold) || Clusters.Num() || Missiles.ContainsByPredicate([](const FMissile& M) { return M.bBomb; });
+	// レーザーや柱の光が出ている間と、クラスターが降り終わるまではスローにしない（長引いて、音とずれるため）
+	const bool bBusy = (Beams.Num() && Beams.Last().Age < BeamHold) || (Orbits.Num() && Orbits.Last().Age < AimTime + PillarHold) || Clusters.Num() || Missiles.ContainsByPredicate([](const FMissile& M) { return M.bBomb; });
 	if (bBusy) { AutoSlowLeft = 0; }
 	int32 Snaps = 0, Now = 0;
 	for (ATower* X : Towers) { Snaps += X->Snaps; Now += X->NumReleased(); }
@@ -1404,7 +1538,7 @@ void ASmashPawn::Tick(float Dt)
 	const double T0 = FPlatformTime::Seconds();
 	UpdateMissiles(Dt);
 	UpdateChain(Dt, Real);
-	Board.Tick(Dt, Real, Towers, Missiles.Num() + Seconds.Num() + Clusters.Num(), Hover);
+	Board.Tick(Dt, Real, Towers, Missiles.Num() + Seconds.Num() + Clusters.Num() + Orbits.Num(), Hover);
 	CostPawn += FPlatformTime::Seconds() - T0;
 
 	// 外れた部材と窓の数に合わせて、崩れる音・地響き・ガラスの音を重ねる

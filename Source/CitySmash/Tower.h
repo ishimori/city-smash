@@ -11,7 +11,7 @@ struct FTuning
 	int32 Floors = 22;
 	float BlastRadius = 700, ColumnCapacity = 1.3f, FailSpeed = 3, ElementStrength = 1.5e5f, ShardStrength = 6e4f;
 	float BlastSpeed = 1400, MinImpactSpeed = 15, MissileSpeed = 14000, Gravity = 2.5f, CrackSpread = 0.95f, SnapAngle = 24;
-	float HeliSpeed = 5000, HeliClimb = 3000, AimSpeed = 2.3f, SlowRate = 0.2f, Shake = 0, CameraFollow = 0, EscapeSpeed = 1200, SecondBlast = 1, Dust = 1, Volume = 0.8f, AutoSlow = 3, ChainResist = 5, Pierce = 0.6f, HeavyMax = 1, MovingMax = 2500, LaserSize = 1.6f, ClusterCount = 20, ClusterWide = 7500, ClusterSize = 0.8f;
+	float HeliSpeed = 5000, HeliClimb = 3000, AimSpeed = 2.3f, SlowRate = 0.2f, Shake = 0, CameraFollow = 0, EscapeSpeed = 1200, SecondBlast = 1, Dust = 1, Volume = 0.8f, AutoSlow = 3, ChainResist = 5, Pierce = 0.6f, HeavyMax = 1, MovingMax = 2500, LaserSize = 1.6f, ClusterCount = 20, ClusterWide = 7500, ClusterSize = 0.8f, OrbitWide = 14000;
 	void Load();
 };
 

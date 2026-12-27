@@ -10,7 +10,7 @@ namespace
 	constexpr int32 Rate = 44100;
 	/** 種類ごとの音量と、同時に鳴らす数の上限。足し合わせて大きすぎる分は、最後の抑え（BeginPlay）が受け持つ */
 	struct FMix { float Gain; int32 Max; };
-	constexpr FMix Mix[(int32)ESmash::Num] = { { 0.8f, 3 }, { 1.7f, 4 }, { 0.9f, 5 }, { 0.9f, 3 }, { 1.2f, 3 }, { 0.85f, 4 }, { 1.1f, 2 }, { 0.6f, 2 } };
+	constexpr FMix Mix[(int32)ESmash::Num] = { { 0.8f, 3 }, { 1.7f, 4 }, { 0.9f, 5 }, { 0.9f, 3 }, { 1.2f, 3 }, { 0.85f, 4 }, { 1.1f, 2 }, { 0.6f, 2 }, { 1.5f, 1 } };
 
 	/** 低い音だけを通す（2段） */
 	struct FLow
@@ -141,6 +141,43 @@ namespace
 		return S;
 	}
 
+	/** 衛星からの一撃：1.6秒かけて高まり、どーんと落ちて2.4秒とどろき、長く響いて消える */
+	TArray<float> MakeOrbit(FRandomStream& R)
+	{
+		TArray<float> Dry = Silence(8.5f);
+		constexpr float Aim = 1.6f, Hold = 2.4f;
+		FLow Hum, Air, Body, Deep, Top; double A = 0, B = 0.4, C = 0; const float Tune = R.FRandRange(0.97f, 1.03f);
+		auto Saw = [](double P) { return (float)(2 * (P - FMath::FloorToDouble(P)) - 1); };
+		for (int32 i = 0; i < Dry.Num(); ++i)
+		{
+			const float T = (float)i / Rate, X = Noise(R);
+			if (T < Aim)
+			{
+				// ため：音程と明るさが上がっていき、落ちる直前に一瞬だけ静かになる
+				const float U = T / Aim, Hz = Tune * (110 + 520 * U * U);
+				A += Hz / Rate; B += Hz * 1.008 / Rate;
+				const float Gate = FMath::Min(1.f, (Aim - T) / 0.09f);
+				Dry[i] = (Hum.Run(Saw(A) + Saw(B), 300 + 2600 * U * U) * 0.22f + FMath::Sin(4 * PI * A) * 0.08f + Air.Run(X, 500 + 3500 * U) * 0.25f * U) * FMath::Square(U) * Gate;
+				continue;
+			}
+			const float S = T - Aim, After = FMath::Max(0.f, S - Hold), Fade = FMath::Exp(-After * 1.15f);
+			C += Tune * (34 + 90 * FMath::Exp(-S * 7)) / Rate;
+			A += Tune * 62 * (0.6f + 0.4f * Fade) / Rate; B += Tune * 62.6 * (0.6f + 0.4f * Fade) / Rate;
+			const float Hit = Top.Run(X, 7000) * 1.6f * FMath::Exp(-S * 9);
+			const float Roar = Body.Run(X, 260 + 1500 * FMath::Exp(-S * 2.2f)) * 2.6f + Deep.Run(X, 70) * 7;
+			const float Tone = Hum.Run(Saw(A) + Saw(B), 500 + 1400 * Fade) * 0.5f;
+			Dry[i] = FMath::Tanh(Hit + (Roar + Tone + FMath::Sin(2 * PI * C) * 1.2f) * Fade * (0.75f + 0.5f * FMath::Exp(-S * 3))) * (1 - FMath::Exp(-S * 400));
+		}
+		TArray<float> S = Dry;
+		for (const FVector3f& E : { FVector3f(0.23f, 0.30f, 1300), FVector3f(0.51f, 0.24f, 800), FVector3f(0.93f, 0.19f, 550), FVector3f(1.5f, 0.13f, 380) })
+		{
+			FLow L; const int32 Late = E.X * Rate;
+			for (int32 i = Late; i < S.Num(); ++i) { S[i] += L.Run(Dry[i - Late], E.Z) * E.Y; }
+		}
+		FadeOut(S, 2);
+		return S;
+	}
+
 	/** 降ってくる音：ぱぱぱっと分かれて、いくつもの笛がヒューーッと下がっていく */
 	TArray<float> MakeFall(FRandomStream& R)
 	{
@@ -201,7 +238,7 @@ void USmashSound::BeginPlay()
 	const double T0 = FPlatformTime::Seconds();
 	FRandomStream R(7);
 	using FMaker = TArray<float> (*)(FRandomStream&);
-	const FMaker Makers[] = { MakeLaunch, MakeBoom, MakeCrunch, MakeRumble, MakeThud, MakeGlass, MakeLaser, MakeFall };
+	const FMaker Makers[] = { MakeLaunch, MakeBoom, MakeCrunch, MakeRumble, MakeThud, MakeGlass, MakeLaser, MakeFall, MakeOrbit };
 	for (int32 k = 0; k < (int32)ESmash::Num; ++k)
 	{
 		for (int32 n = 0; n < 3; ++n) { Pcm[k].Add(ToPcm(Makers[k](R))); }

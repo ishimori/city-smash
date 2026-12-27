@@ -9,7 +9,7 @@ class SWidget;
 struct FScoreBoard
 {
 	enum class EDo : uint8 { None, Challenge, Free, Arm }; // Arm+n は、n番目の武器を選ぶ
-	enum class EWeapon : uint8 { Missile, Laser, Cluster, Num };
+	enum class EWeapon : uint8 { Missile, Laser, Cluster, Orbit, Num };
 	static constexpr int32 MaxAmmo = 30, Arms = (int32)EWeapon::Num;
 	/** 名前、これまでの合計がここに届くと30発勝負でも使える点数、1回の勝負で使える数（30発のうちに数える） */
 	struct FArm { const TCHAR* Name; int64 At; int32 Max; };
@@ -30,7 +30,7 @@ struct FScoreBoard
 	/** InAir=まだ爆発していない弾の数、Dt=スローで遅くなる時間、Real=実時間 */
 	void Tick(float Dt, float Real, const TArray<TObjectPtr<ATower>>& Towers, int32 InAir, EDo Hover);
 	/** 確認用：今の点数をログに出す */
-	void Log(float Time) const { UE_LOGF(LogTemp, Display, "SMASH score %.0f score=%lld down=%d ammo=%d done=%d weapon=%d lasers=%d clusters=%d total=%lld", Time, Score, Down, Ammo, bDone, (int32)Weapon, Left[1], Left[2], Total); }
+	void Log(float Time) const { UE_LOGF(LogTemp, Display, "SMASH score %.0f score=%lld down=%d ammo=%d done=%d weapon=%d lasers=%d clusters=%d orbits=%d total=%lld", Time, Score, Down, Ammo, bDone, (int32)Weapon, Left[1], Left[2], Left[3], Total); }
 
 private:
 	void Finish();
