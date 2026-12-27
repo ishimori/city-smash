@@ -7,4 +7,4 @@ if [[ ! -f Binaries/Mac/libUnrealEditor-CitySmash.dylib ]]; then
 fi
 echo "起動しています。10秒ほどで画面が出ます"
 exec "/Users/Shared/Epic Games/UE_5.9/Engine/Binaries/Mac/UnrealEditor.app/Contents/MacOS/UnrealEditor" "$PWD/CitySmash.uproject" \
-	-game -windowed -ResX=1600 -ResY=1000 -nosplash -nosound -log=CitySmash.log "$@" > /dev/null 2>&1
+	-game -windowed -ResX=1600 -ResY=1000 -nosplash -log=CitySmash.log "$@" > /dev/null 2>&1

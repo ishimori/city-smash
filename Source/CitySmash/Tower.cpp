@@ -148,6 +148,12 @@ void FTuning::Load()
 	Get(TEXT("Gravity"), Gravity);
 	Get(TEXT("SnapAngle"), SnapAngle);
 	Get(TEXT("CrackSpread"), CrackSpread);
+	Get(TEXT("HeliSpeed"), HeliSpeed);
+	Get(TEXT("HeliClimb"), HeliClimb);
+	Get(TEXT("AimSpeed"), AimSpeed);
+	Get(TEXT("SlowRate"), SlowRate); SlowRate = FMath::Clamp(SlowRate, 0.02f, 1.f);
+	Get(TEXT("Shake"), Shake);
+	Get(TEXT("Volume"), Volume);
 }
 
 ATower::ATower()
@@ -610,7 +616,7 @@ void ATower::Tick(float Dt)
 	else if (!bTouched) { SolveTimer = 0; }
 }
 
-bool ATower::Trace(const FVector& A, const FVector& B, float& OutT) const
+bool ATower::Trace(const FVector& A, const FVector& B, float& OutT, bool bStandingOnly) const
 {
 	const TArray<FTransform3f>& CS = Comp->GetComponentSpaceTransforms3f();
 	const FGeometryDynamicCollection* DC = Comp->GetDynamicCollection();
@@ -624,12 +630,19 @@ bool ATower::Trace(const FVector& A, const FVector& B, float& OutT) const
 	};
 	for (const FElement& E : Elements)
 	{
-		if (E.Kind == EKind::Foundation) { continue; }
+		if (E.Kind == EKind::Foundation || (bStandingOnly && !E.bStanding)) { continue; }
 		bool bWhole = true;
 		for (int32 s : E.Shards) { if (!DC->GetHasParent(s)) { bWhole = false; Test(s, FVector(60)); } }
 		if (bWhole) { Test(E.Bone, E.Half); }
 	}
 	return OutT <= 1;
+}
+
+int32 ATower::NumReleased() const
+{
+	int32 N = 0;
+	for (const FElement& E : Elements) { N += E.bReleased; }
+	return N;
 }
 
 FString ATower::Status() const

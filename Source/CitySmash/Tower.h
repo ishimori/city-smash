@@ -10,6 +10,7 @@ struct FTuning
 	int32 Floors = 22;
 	float BlastRadius = 700, ColumnCapacity = 1.3f, FailSpeed = 3, ElementStrength = 1.5e5f, ShardStrength = 6e4f;
 	float BlastSpeed = 1400, MinImpactSpeed = 15, MissileSpeed = 14000, Gravity = 2.5f, CrackSpread = 0.95f, SnapAngle = 24;
+	float HeliSpeed = 5000, HeliClimb = 3000, AimSpeed = 2.3f, SlowRate = 0.2f, Shake = 1, Volume = 0.8f;
 	void Load();
 };
 
@@ -24,7 +25,9 @@ public:
 	virtual void Tick(float Dt) override;
 
 	/** 線分が最初に部材へ当たる位置（Tは0〜1） */
-	bool Trace(const FVector& A, const FVector& B, float& OutT) const;
+	bool Trace(const FVector& A, const FVector& B, float& OutT, bool bStandingOnly = false) const;
+	/** これまでに外れた部材の数（崩れる音の大きさに使う） */
+	int32 NumReleased() const;
 	void Blast(const FVector& Center, const FVector& Dir);
 	float Height() const { return Tuning.Floors * 350.f; }
 	FString Status() const;
