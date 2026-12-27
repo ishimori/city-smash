@@ -200,6 +200,16 @@ void ASmashPawn::AutoTest(float Dt)
 			Fire(Out * 6000 + FVector(0, 0, S.Z), -Out);
 		}
 	}
+	float ResetAt = 0;
+	if (FParse::Value(FCommandLine::Get(), TEXT("-AutoR="), ResetAt) && ResetAt > Prev && ResetAt <= AutoTime)
+	{
+		// Rキーを押したのと同じ入力を送る
+		if (APlayerController* PC = Cast<APlayerController>(GetController()))
+		{
+			PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::R, IE_Pressed, 1.f));
+			PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::R, IE_Released, 0.f));
+		}
+	}
 	for (int32 i = 0; i < AutoShots.Num(); ++i)
 	{
 		if (AutoShots[i] > Prev && AutoShots[i] <= AutoTime)
@@ -217,6 +227,7 @@ void ASmashPawn::Tick(float Dt)
 	Super::Tick(Dt);
 	const float Real = FApp::GetDeltaTime();
 	FrameMax = FMath::Max(FrameMax, Real); FrameSum += Real; ++FrameCount;
+	if (bAuto && Real > 0.05f) { UE_LOGF(LogTemp, Display, "SMASH slow frame %.0fms at t=%.2f", Real * 1000, AutoTime); }
 	APlayerController* PC = Cast<APlayerController>(GetController());
 	if (PC)
 	{
