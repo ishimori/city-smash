@@ -17,6 +17,14 @@ public:
 };
 
 /** ヘリを飛ばして撃つ。ふだんはマウスだけで操作し、Vで眺めるカメラ・キーボード操縦に切り替わる。 */
+/** 押した向きへ、離した後もしばらく動き続けるキー1組 */
+struct FGlide
+{
+	float Power = 0, Coast = 0, Held = 0, Last = 1; // 今の強さ（-1〜1）、離してからの秒数、押している秒数、最後に押した向き
+	float Step(bool bPlus, bool bMinus, bool bHitPlus, bool bHitMinus, float Dt, float Keep);
+	void Set(float To) { Power = To; Coast = Held = 0; }
+};
+
 UCLASS()
 class ASmashPawn : public APawn
 {
@@ -87,10 +95,11 @@ private:
 	void FireAt(const FVector& Target, const FVector& Look);
 	/** それぞれの操作から、ヘリが進みたい速度を決める */
 	FVector SteerByKeys(APlayerController* PC, float Real);
-	/** 左右へ回る強さ（-1〜1、右が正） */
-	float SteerByMouse(APlayerController* PC, float Real);
+	/** 回る強さ（X、右が正）と、進む強さ（Y、街へ向かうほうが正）。どちらも-1〜1 */
+	FVector2D SteerByMouse(APlayerController* PC, float Real);
 	void StartRing();
-	void TickRing(float Push, float Real);
+	void TickRing(const FVector2D& Push, float Real);
+	double RingFloor(const FVector& P) const;
 	void FlyFree(const FVector& Want, float HeliDt);
 	/** Rich=炎や火花の量（1で普通） */
 	void Explode(const FVector& P, float Rich = 1);
@@ -151,10 +160,12 @@ private:
 	EMode Mode = EMode::Mouse;
 	// 街の周りを回る操作（EMode::Mouse）。角度は街の真ん中から見たヘリの方角（度）
 	double RingAngle = 60, RingSpeed = 0, RingPush = 0; // RingPush=崩れたビルから外へよけている量
-	float RingZoom = 0.5f, TRingZoom = 0.5f, HoldTime = 0;
-	float Cruise = 0, Coast = 0, LastSide = 1;           // 回る強さ（-1〜1）、キーを離してからの秒数、最後に押した向き
+	double RingOut = 0, RingGo = 0, RingLift = 0;       // 前後のキーで動いた分、その速さ、屋根をよけて上がった高さ
+	float RingZoom = 0.5f, TRingZoom = 0.5f;
+	FGlide Round, Forth;                                // 左右、前後
+	void Halt() { Round = Forth = FGlide(); RingSpeed = RingGo = 0; bStick = false; }
 	FRotator LookOff = FRotator::ZeroRotator;           // 見回して、街の正面からずらした向き
-	bool bStick = false; double StickFrom = 0;          // 右ボタンを押したまま左右に動かしている
+	bool bStick = false; FVector2D StickFrom = FVector2D::ZeroVector; // 右ボタンを押したまま動かしている
 	FVector2D AutoCursor = FVector2D(0.5, 0.5);
 	int32 SeenSnaps = 0; float AutoSlowLeft = 0, AutoSlowWait = 0;
 	FVector HeliPos = FVector::ZeroVector, HeliVel = FVector::ZeroVector;

@@ -51,6 +51,7 @@ public:
 /** 向こう岸の丘（X、Y、広さ、高さ） */
 static const FVector4 Hills[] = { FVector4(-52000, -78000, 34000, 5200), FVector4(-6000, -90000, 42000, 7600), FVector4(46000, -76000, 30000, 4300) };
 
+static constexpr double AimReach = 90000; // 狙える一番遠い所。一番遠くへ下がっても、街の向こう端に届く
 static constexpr float Spacing = 3500; // ビルの間隔（隣の壁まで約14m）
 
 /** 線分が地面か水面に当たる位置（0〜1。当たらなければ2） */
@@ -687,7 +688,7 @@ void ASmashPawn::UpdateClusters(float Dt)
 
 FVector ASmashPawn::Mark(const FVector& From, const FVector& Dir) const
 {
-	const FVector End = From + Dir * 40000;
+	const FVector End = From + Dir * AimReach;
 	float T = 2; Trace(From, End, T);
 	return FMath::Lerp(From, End, FMath::Min3(1.0, (double)T, HitGround(From, End)));
 }
@@ -821,7 +822,7 @@ void ASmashPawn::UpdateOrbits(float Dt)
 
 void ASmashPawn::FireLaser(const FVector& From, const FVector& Dir)
 {
-	FVector End = From + Dir * 60000;
+	FVector End = From + Dir * AimReach;
 	const double Tg = HitGround(From, End);
 	if (Tg <= 1) { End = FMath::Lerp(From, End, Tg); }
 	// 太い光なので、まわりの4本の線も合わせて、触れるビルを探す
@@ -968,7 +969,7 @@ void ASmashPawn::UpdateMissiles(float Dt)
 			BlastAt(P, Deep, Dir, M.bBomb ? Tuning.ClusterSize : 1);
 			Explode(P, M.bBomb ? 0.45f : 1);
 		}
-		if (bHit || M.Life > 6)
+		if (bHit || M.Life > AimReach / Tuning.MissileSpeed)
 		{
 			Keep.Remove(M.Actor);
 			M.Actor->Destroy();
@@ -1164,7 +1165,7 @@ void ASmashPawn::AutoTest(float Dt)
 		{
 			FScreenshotRequest::RequestScreenshot(ShotDir / FString::Printf(TEXT("t%05.1f.png"), AutoShots[i]), true, false);
 			UE_LOGF(LogTemp, Display, "SMASH clock shot=%.1f game=%.2f replay=%.2f", AutoShots[i], Replay.Now(), Replay.At());
-			UE_LOGF(LogTemp, Display, "SMASH heli pos=(%.0f,%.0f,%.0f) aim=(%.1f,%.1f) slow=%.2f ring=%.2f speed=%.2f zoom=%.2f push=%.0f", HeliPos.X, HeliPos.Y, HeliPos.Z, Aim.Pitch, Aim.Yaw, Slow, RingAngle, RingSpeed, RingZoom, RingPush);
+			UE_LOGF(LogTemp, Display, "SMASH heli pos=(%.0f,%.0f,%.0f) aim=(%.1f,%.1f) slow=%.2f ring=%.2f speed=%.2f zoom=%.2f push=%.0f out=%.2f go=%.0f lift=%.0f", HeliPos.X, HeliPos.Y, HeliPos.Z, Aim.Pitch, Aim.Yaw, Slow, RingAngle, RingSpeed, RingZoom, RingPush, RingOut, RingGo, RingLift);
 			int32 St = 0, Fr = 0, Ac = 0, To = 0, Touched = 0, Fz = 0;
 			for (ATower* X : Towers) { X->AddStatus(St, Fr, Ac, To); Touched += X->IsTouched(); Fz += X->NumFrozen(); }
 			UE_LOGF(LogTemp, Display, "SMASH t=%.1f touched=%d chain=%d standing=%d/%d released=%d active=%d frozen=%d frame avg=%.1fms max=%.1fms game=%.1f render=%.1f gpu=%.1f", AutoTime, Touched, Chain, St, To, Fr, Ac, Fz, FrameSum / FMath::Max(1, FrameCount) * 1000, FrameMax * 1000, CostGame / FMath::Max(1, FrameCount), CostRender / FMath::Max(1, FrameCount), CostGpu / FMath::Max(1, FrameCount));
@@ -1312,12 +1313,12 @@ void ASmashPawn::SetMode(EMode NewMode)
 	const bool bBack = NewMode == EMode::Mouse && Mode != EMode::Mouse;
 	Mode = NewMode;
 	MouseWait = 0.4f;
-	bPressed = bStick = false; Cruise = 0;
+	bPressed = false; Halt();
 	HeliVel = FVector::ZeroVector;
-	if (bBack) { RingAngle = HeliPos.Rotation().Yaw; RingSpeed = RingPush = 0; LookOff = FRotator::ZeroRotator; } // 街の周りへ戻る
+	if (bBack) { RingAngle = HeliPos.Rotation().Yaw; RingOut = RingLift = RingPush = 0; LookOff = FRotator::ZeroRotator; } // 街の周りへ戻る
 	if (Mode == EMode::Orbit) { TYaw = Yaw = HeliPos.Rotation().Yaw; } // ヘリのいる方角から眺め始める
 	if (Hint) { Hint->SetText(FText::FromString(
-		Mode == EMode::Mouse ? TEXT("← →：街の周りを回る（右ボタンを押したまま左右でも。右クリックで止まる）　　左クリック：撃つ　　スクロール：寄る・離れる　　左ドラッグ：見回す　　R：同じ街でやり直す　　V：操作を切り替える　　Esc：終了") :
+		Mode == EMode::Mouse ? TEXT("← →：回る　　↑ ↓：進む・戻る　　右クリック：止まる　　左クリック：撃つ　　スクロール：低く・高く　　左ドラッグ：見回す　　R：同じ街でやり直す　　V：操作を切り替える　　Esc：終了") :
 		Mode == EMode::Orbit ? TEXT("【眺める】クリック：ミサイル　　ドラッグ：回る　　スクロール：寄る・引く　　スペース：スロー　　R：同じ街でやり直す　　V：操作を切り替える　　Esc：終了") :
 		TEXT("【キーボード】マウス：狙う　　クリック：ミサイル　　W A S D：移動　　E / Q：上昇 / 下降　　スペース：スロー　　R：同じ街でやり直す　　V：操作を切り替える　　Esc：終了"))); }
 	if (Reticle) { Reticle->SetVisibility(Mode == EMode::Keys ? EVisibility::HitTestInvisible : EVisibility::Collapsed); }
@@ -1396,7 +1397,7 @@ bool ASmashPawn::Cursor(APlayerController* PC, FVector2D& Out) const
 bool ASmashPawn::Pick(const FVector& From, const FVector& Dir, FVector& Out, ATower** Which) const
 {
 	float T;
-	Out = From + Dir * 60000;
+	Out = From + Dir * AimReach;
 	if (Trace(From, Out, T, false, Which)) { Out = FMath::Lerp(From, Out, (double)T); return true; }
 	const double Tg = HitGround(From, Out);
 	if (Tg <= 1) { Out = FMath::Lerp(From, Out, Tg); }
@@ -1436,7 +1437,7 @@ FVector ASmashPawn::SteerByKeys(APlayerController* PC, float Real)
 	return (Flat.Vector() * F + FRotationMatrix(Flat).GetScaledAxis(EAxis::Y) * R).GetClampedToMaxSize(1) * Tuning.HeliSpeed + FVector(0, 0, U * Tuning.HeliClimb);
 }
 
-float ASmashPawn::SteerByMouse(APlayerController* PC, float Real)
+FVector2D ASmashPawn::SteerByMouse(APlayerController* PC, float Real)
 {
 	FVector2D Mouse = LastMouse;
 	Cursor(PC, Mouse);
@@ -1469,42 +1470,57 @@ float ASmashPawn::SteerByMouse(APlayerController* PC, float Real)
 	if (PC->WasInputKeyJustPressed(EKeys::MouseScrollDown)) { TRingZoom += 0.1f; }
 	TRingZoom = FMath::Clamp(TRingZoom, 0.f, 1.f);
 
-	// 左右：押した向きへ回り、離した後もしばらく進む。押し続けるとだんだん速く
-	const bool bRight = PC->IsInputKeyDown(EKeys::Right) || PC->IsInputKeyDown(EKeys::D), bLeft = PC->IsInputKeyDown(EKeys::Left) || PC->IsInputKeyDown(EKeys::A);
-	if (PC->WasInputKeyJustPressed(EKeys::Right) || PC->WasInputKeyJustPressed(EKeys::D)) { LastSide = 1; }
-	if (PC->WasInputKeyJustPressed(EKeys::Left) || PC->WasInputKeyJustPressed(EKeys::A)) { LastSide = -1; }
-	const float Side = bRight && bLeft ? LastSide : bRight ? 1 : bLeft ? -1 : 0; // 両方押していたら、後から押したほう
-	if (PC->WasInputKeyJustPressed(EKeys::RightMouseButton)) { bStick = true; StickFrom = Mouse.X; }
+	// 左右で回り、上下で進む・戻る。離した後もしばらく動き続ける
+	auto Down = [&](const FKey& A, const FKey& B) { return PC->IsInputKeyDown(A) || PC->IsInputKeyDown(B); };
+	auto Hit = [&](const FKey& A, const FKey& B) { return PC->WasInputKeyJustPressed(A) || PC->WasInputKeyJustPressed(B); };
+	FVector2D Push;
+	Push.X = Round.Step(Down(EKeys::Right, EKeys::D), Down(EKeys::Left, EKeys::A), Hit(EKeys::Right, EKeys::D), Hit(EKeys::Left, EKeys::A), Real, Tuning.Glide);
+	Push.Y = Forth.Step(Down(EKeys::Up, EKeys::W), Down(EKeys::Down, EKeys::S), Hit(EKeys::Up, EKeys::W), Hit(EKeys::Down, EKeys::S), Real, Tuning.Glide);
+	// 右ボタンを押したまま動かすと、押した所から離れるほど速く動く。動かさなければ止まる
+	if (PC->WasInputKeyJustPressed(EKeys::RightMouseButton)) { bStick = true; StickFrom = Mouse; }
 	if (!PC->IsInputKeyDown(EKeys::RightMouseButton)) { bStick = false; }
-	if (Side != 0)
+	if (bStick)
 	{
-		if (Side * Cruise < 0) { HoldTime = 1.2f; } // 動いている間に逆を押したら、初めから一番速く折り返す
-		else if (Cruise == 0) { HoldTime = 0; }
-		HoldTime += Real; Coast = 0;
-		Cruise = Side * FMath::Lerp(0.5f, 1.f, FMath::SmoothStep(0.f, 1.2f, HoldTime));
-	}
-	else if (bStick)
-	{
-		// 右ボタンを押したまま左右に動かすと、押した所から離れるほど速く回る。動かさなければ止まる
 		int32 W = 0, H = 0; PC->GetViewportSize(W, H);
-		const double Off = (Mouse.X - StickFrom) / FMath::Max(1, W);
-		Cruise = FMath::Sign(Off) * FMath::Clamp((FMath::Abs(Off) - 0.01) / 0.14, 0.0, 1.0);
-		HoldTime = Coast = 0;
+		auto Lean = [&](double Off) { Off /= FMath::Max(1, W); return FMath::Sign(Off) * FMath::Clamp((FMath::Abs(Off) - 0.01) / 0.14, 0.0, 1.0); };
+		if (!Down(EKeys::Right, EKeys::D) && !Down(EKeys::Left, EKeys::A)) { Round.Set(Push.X = Lean(Mouse.X - StickFrom.X)); }
+		if (!Down(EKeys::Up, EKeys::W) && !Down(EKeys::Down, EKeys::S)) { Forth.Set(Push.Y = Lean(StickFrom.Y - Mouse.Y)); }
 	}
-	else
-	{
-		Coast += Real;
-		if (Coast >= Tuning.Glide) { Cruise = 0; }
-		return Cruise * (1 - FMath::SmoothStep(Tuning.Glide * 0.5f, Tuning.Glide, Coast)); // 後ろ半分で、ゆっくり止まる
-	}
-	return Cruise;
+	return Push;
 }
 
-/** 街を囲む角の丸い四角の上の点。ビルの外側だけを通る。Zoom は 0=一番近くて低い、1=一番遠くて高い */
-static FVector RingAt(double Angle, double Zoom)
+float FGlide::Step(bool bPlus, bool bMinus, bool bHitPlus, bool bHitMinus, float Dt, float Keep)
+{
+	if (bHitPlus) { Last = 1; }
+	if (bHitMinus) { Last = -1; }
+	const float Side = bPlus && bMinus ? Last : bPlus ? 1 : bMinus ? -1 : 0; // 両方押していたら、後から押したほう
+	if (Side != 0)
+	{
+		if (Side * Power < 0) { Held = 1.2f; } // 動いている間に逆を押したら、初めから一番速く折り返す
+		else if (Power == 0) { Held = 0; }
+		Held += Dt; Coast = 0;
+		return Power = Side * FMath::Lerp(0.5f, 1.f, FMath::SmoothStep(0.f, 1.2f, Held));
+	}
+	Coast += Dt;
+	const float Fade = FMath::Min(Keep, 1.5f); // 最後の1.5秒で、ゆっくり止まる
+	if (Coast >= Keep + Fade) { Power = 0; }
+	return Power * (1 - FMath::SmoothStep(Keep, Keep + FMath::Max(0.01f, Fade), Coast));
+}
+
+/** 街を囲む角の丸い四角の大きさ。ビルのすぐ外側を通る */
+static double RingSize(double Angle)
 {
 	const double C = FMath::Cos(FMath::DegreesToRadians(Angle)), S = FMath::Sin(FMath::DegreesToRadians(Angle));
-	const double R = FMath::Pow(FMath::Pow(C / 27500, 4) + FMath::Pow(S / 20000, 4), -0.25) * FMath::Lerp(1.0, 1.4, Zoom);
+	return FMath::Pow(FMath::Pow(C / 27500, 4) + FMath::Pow(S / 20000, 4), -0.25);
+}
+
+static double RingBase(double Zoom) { return FMath::Lerp(1.0, 1.4, Zoom); }
+
+/** ヘリのいる所。Zoom は 0=近くて低い、1=遠くて高い。Out は前後のキーで動いた分（四角の大きさの何倍か。負なら街の中へ） */
+static FVector RingAt(double Angle, double Zoom, double Out)
+{
+	const double C = FMath::Cos(FMath::DegreesToRadians(Angle)), S = FMath::Sin(FMath::DegreesToRadians(Angle));
+	const double R = RingSize(Angle) * (RingBase(Zoom) + Out);
 	return FVector(C * R, S * R, FMath::Lerp(4500.0, 24000.0, Zoom) + (City::Rows - 1) * City::Step * (0.5 + 0.5 * S)); // 坂の上の側では、その分だけ高く
 }
 
@@ -1513,7 +1529,7 @@ static FRotator RingLook(const FVector& P) { return (FVector(0, 0, 4500) - P).Ro
 
 void ASmashPawn::StartRing()
 {
-	RingZoom = TRingZoom = 0.5f; RingSpeed = RingPush = 0; Cruise = 0; LookOff = FRotator::ZeroRotator; RingAngle = 60;
+	RingZoom = TRingZoom = 0.5f; Halt(); RingOut = RingLift = RingPush = 0; LookOff = FRotator::ZeroRotator; RingAngle = 60;
 	if (Star)
 	{
 		// 目玉の建物の手前（FLayout が低くしてある側）に立ち、画面の真ん中より少し左に入れる。日の当たる側でもある
@@ -1521,42 +1537,79 @@ void ASmashPawn::StartRing()
 		double Best = -1;
 		for (double A = 0; A < 180; A += 0.5)
 		{
-			const double Fit = (RingAt(A, RingZoom) - S).GetSafeNormal2D() | Open;
+			const double Fit = (RingAt(A, RingZoom, 0) - S).GetSafeNormal2D() | Open;
 			if (Fit > Best) { Best = Fit; RingAngle = A; }
 		}
-		const FVector P = RingAt(RingAngle, RingZoom);
+		const FVector P = RingAt(RingAngle, RingZoom, 0);
 		LookOff.Yaw = FRotator::NormalizeAxis((S - P).Rotation().Yaw + 11 - RingLook(P).Yaw);
 	}
-	HeliPos = RingAt(RingAngle, RingZoom);
+	HeliPos = RingAt(RingAngle, RingZoom, 0);
 	HeliVel = FVector::ZeroVector;
 	Aim = HeliRot = RingLook(HeliPos) + LookOff;
 }
 
-void ASmashPawn::TickRing(float Push, float Real)
+/** そこを飛べる一番低い高さ。街の中では屋根の上、海の側で遠くへ下がったら橋の上 */
+double ASmashPawn::RingFloor(const FVector& P) const
+{
+	double Z = FMath::Lerp(P.Z, 13500.0, FMath::SmoothStep(23600.0, 28100.0, -P.Y));
+	for (ATower* X : Towers)
+	{
+		const FVector At = X->GetActorLocation();
+		const double Near = 1 - FMath::SmoothStep(3000.0, 4500.0, FVector::Dist2D(P, At));
+		if (Near <= 0) { continue; }
+		const double Top = At.Z + (X->HasFallen() ? FMath::Max(3000.0, X->Height() * X->StandingRatio() + 1500.0) : X->Tip() + 1500.0);
+		Z = FMath::Max(Z, FMath::Lerp(P.Z, Top, Near));
+	}
+	return FMath::Max(Z, P.Z);
+}
+
+void ASmashPawn::TickRing(const FVector2D& Push, float Real)
 {
 	// 画面が一瞬止まっても、その分を一気に進めない
 	const float Dt = FMath::Min(Real, 0.05f);
-	const float Want = -Push * 360 / FMath::Max(10.f, Tuning.LapTime); // 街を向いて右へ動くと、角度は減る
-	RingSpeed += (Want - RingSpeed) * (1 - FMath::Exp((Want * RingSpeed < 0 ? -8 : -5) * Dt)); // 折り返しは素早く
-	if (Push == 0 && FMath::Abs(RingSpeed) < 0.02f) { RingSpeed = 0; }
-	const double Turn = RingSpeed * Dt;
+	auto Chase = [&](double& Now, double Want) // 折り返しは素早く
+	{
+		Now += (Want - Now) * (1 - FMath::Exp((Want * Now < 0 ? -8 : -5) * Dt));
+		if (Want == 0 && FMath::Abs(Now) < 0.02) { Now = 0; }
+	};
+	Chase(RingSpeed, -Push.X * 360 / FMath::Max(10.f, Tuning.LapTime)); // 街を向いて右へ動くと、角度は減る
+	const double Behind = RingFloor(RingAt(RingAngle, RingZoom, RingOut)) - HeliPos.Z;
+	const double Wait = FMath::Clamp(1 - Behind / 1300, 0.0, 1.0); // 屋根より低い間は、上がりきるのを待ちながら動く
+	const double Turn = RingSpeed * Wait * Dt;
 	RingAngle = FRotator::NormalizeAxis(RingAngle + Turn);
 	if (!bPressed) { LookOff.Yaw *= FMath::Exp(-FMath::Abs(Turn) / 25); } // 見回してずれた向きは、回るにつれて街の正面へ戻る
 	RingZoom = FMath::IsNearlyEqual(RingZoom, TRingZoom, 0.0005f) ? TRingZoom : FMath::Lerp(RingZoom, TRingZoom, 1 - FMath::Exp(-5 * Dt));
 
-	const FVector P = RingAt(RingAngle, RingZoom), Out = P.GetSafeNormal2D();
-	// 崩れたビルのそばでは画面が瓦礫で埋まるので、外へよける。向きは変えない
+	// 進む・戻る。街の真ん中の手前と、街全体が見える遠さで、ゆっくり止まる
+	constexpr double Inner = 0.3, Outer = 2.0, Soft = 0.12;
+	const double Size = RingSize(RingAngle), Base = RingBase(RingZoom);
+	const double Room = Push.Y > 0 ? Base + RingOut - Inner : Outer - Base - RingOut;
+	Chase(RingGo, Push.Y * Tuning.AheadSpeed * FMath::Clamp(Room / Soft, 0.0, 1.0));
+	RingOut = FMath::Clamp(RingOut - RingGo * Wait * Dt / Size, Inner - Base, Outer - Base);
+
+	FVector P = RingAt(RingAngle, RingZoom, RingOut);
+	const FVector Out = P.GetSafeNormal2D();
+	const double Lift = RingFloor(P) - P.Z;
+	RingLift += FMath::Clamp((Lift - RingLift) * (Lift > RingLift ? 3.0 : 0.6), -2500.0, 6000.0) * Dt;
+	// 崩れたビルのそばでは画面が瓦礫で埋まるので、外へよける。向きは変えない。街の中では、よけずに上を飛ぶ
 	double Need = 0;
 	for (ATower* X : Towers)
 	{
 		const FVector D = P - X->GetActorLocation();
 		if (X->HasFallen() && D.Z < X->Height() + 800) { Need = FMath::Max(Need, 6500 - D.Size2D()); }
 	}
+	Need *= FMath::Clamp((Base + RingOut - 0.9) / 0.1, 0.0, 1.0);
 	RingPush = FMath::FInterpConstantTo(RingPush, Need, Dt, Tuning.EscapeSpeed);
+	P.Z += RingLift;
 	const FVector Next = P + Out * RingPush;
 	HeliVel = Dt > 0 ? (Next - HeliPos) / Dt : FVector::ZeroVector;
+	float T;
+	if (bAuto && HeliVel.Size() > 1 && Trace(HeliPos, Next, T, true)) { UE_LOGF(LogTemp, Display, "SMASH bump t=%.2f", AutoTime); } // ビルに入り込んだら、自動確認で分かるように
 	HeliPos = Next;
-	Aim = RingLook(P) + LookOff;
+	// 街の中へ進むほど見下ろすが、真下は向かないように、半分だけ手前から見た向きにする
+	FVector Eye = P;
+	if (RingOut < 0) { const FVector2D E = FVector2D(P) - FVector2D(Out) * (RingOut * Size * 0.5); Eye.X = E.X; Eye.Y = E.Y; }
+	Aim = RingLook(Eye) + LookOff;
 	Aim.Pitch = FMath::Clamp(Aim.Pitch, -75.0, 40.0);
 }
 
@@ -1590,7 +1643,7 @@ void ASmashPawn::TickHeli(APlayerController* PC, float Real)
 {
 	// スロー中もヘリはあまり遅くならない。崩れていく周りを飛び回って眺められる
 	const float HeliDt = Real * FMath::Lerp(1.f, Slow, 0.5f);
-	if (Mode == EMode::Mouse) { TickRing(PC ? SteerByMouse(PC, Real) : 0, Real); } // 押したとおりに動くように、スロー中も速さを変えない
+	if (Mode == EMode::Mouse) { TickRing(PC ? SteerByMouse(PC, Real) : FVector2D::ZeroVector, Real); } // 押したとおりに動くように、スロー中も速さを変えない
 	else { FlyFree(PC ? SteerByKeys(PC, Real) : FVector::ZeroVector, HeliDt); }
 	const FRotator Flat(0, Aim.Yaw, 0);
 	const FVector Fwd = Flat.Vector(), Side = FRotationMatrix(Flat).GetScaledAxis(EAxis::Y);
@@ -1806,7 +1859,7 @@ void ASmashPawn::StartReplay()
 	Replay.BestView(Towers, TViewAt, TViewDist, TViewYaw, TViewPitch);
 	if (FParse::Param(FCommandLine::Get(), TEXT("SameView"))) { TViewYaw = LastCamRot.Yaw; TViewPitch = LastCamRot.Pitch; TViewAt = LastCamPos + LastCamRot.Vector() * TViewDist; } // 確認用：遊んでいたときと同じ視点で流す
 	ViewAt = TViewAt; ViewDist = TViewDist; ViewYaw = TViewYaw; ViewPitch = TViewPitch;
-	bPressed = bBar = bStick = false; Cruise = 0; RingSpeed = 0; // 見終わって戻ったら、止まったところから
+	bPressed = bBar = false; Halt(); // 見終わって戻ったら、止まったところから
 	Board.Conceal(true);
 	if (Banner) { Banner->SetVisibility(EVisibility::Collapsed); }
 	if (Hint) { Hint->SetText(FText::FromString(TEXT("ドラッグ：回る　　スクロール：寄る・引く　　右クリック：そこを真ん中にする　　Esc：戻る"))); }

@@ -218,6 +218,7 @@ void FTuning::Load()
 	Get(TEXT("Dust"), Dust);
 	Get(TEXT("LapTime"), LapTime);
 	Get(TEXT("Glide"), Glide);
+	Get(TEXT("AheadSpeed"), AheadSpeed);
 	Get(TEXT("EscapeSpeed"), EscapeSpeed);
 	Get(TEXT("Volume"), Volume);
 	Get(TEXT("AutoSlow"), AutoSlow);
@@ -1107,6 +1108,15 @@ bool ATower::Trace(const FVector& A, const FVector& B, float& OutT, bool bStandi
 		if (bWhole) { Test(E.Bone, E.Half); }
 	}
 	return OutT <= 1;
+}
+
+float ATower::Tip() const
+{
+	if (Type->Tip <= 0)
+	{
+		for (const FElement& E : Type->Elements) { if (Type->RestCS.IsValidIndex(E.Bone)) { Type->Tip = FMath::Max(Type->Tip, Type->RestCS[E.Bone].GetTranslation().Z + (float)E.Half.Z); } }
+	}
+	return Type->Tip;
 }
 
 float ATower::StandingRatio() const
