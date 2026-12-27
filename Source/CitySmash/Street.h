@@ -29,6 +29,15 @@ public:
 	int32 Num() const { return Things.Num(); }
 	int32 Kicked = 0; // 飛んだ数（確認用）
 
+	// 見直し（Replay.cpp）。飛んだ物の道筋を残し、後で同じ時刻の場所へ置く
+	struct FSpot { double T; FVector3f P; FQuat4f Q; };
+	struct FPath { TArray<FSpot> Spots; int32 Shown = -2; };
+	TMap<int32, FPath> Tape; double Clock = 0;
+	void Stash() { bTape = false; for (auto& K : Tape) { K.Value.Shown = -2; } }
+	/** 飛んだ物を、今の本当の場所へ戻す */
+	void Unstash();
+	void ShowTape(double T);
+
 private:
 	struct FThing { int32 Mesh, Index; FVector Half; FTransform Home, Now; FVector Vel = FVector::ZeroVector, Spin = FVector::ZeroVector; float Heavy = 1, Age = 0; bool bMoving = false, bMoved = false; int32 Pool = INDEX_NONE; bool bHidden = false; };
 	int32 AddMesh(AActor* Owner, UStaticMesh* Mesh, bool bShadow);
@@ -40,6 +49,8 @@ private:
 	TArray<TWeakObjectPtr<UInstancedStaticMeshComponent>> Meshes;
 	TArray<FThing> Things;
 	TArray<int32> Moving;
+	bool bTape = true;
+	void Note(int32 i);
 	static constexpr int32 PerPark = 11, MaxParks = 24;
 	int32 FirstPark = 0; // 公園用に取ってある木の、最初の番号
 };

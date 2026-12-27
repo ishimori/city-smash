@@ -2,6 +2,7 @@
 #include "GameFramework/GameModeBase.h"
 #include "GameFramework/Pawn.h"
 #include "Dust.h"
+#include "Replay.h"
 #include "ScoreBoard.h"
 #include "Street.h"
 #include "Tower.h"
@@ -91,6 +92,15 @@ private:
 	void Explode(const FVector& P, float Rich = 1);
 	void TickHeli(APlayerController* PC, float Real);
 	void TickOrbit(APlayerController* PC, float Real);
+	/** 崩れる場面の見直し。その間、街の時間は止めておく */
+	void StartReplay();
+	void StopReplay();
+	void Freeze(bool bOn);
+	void TickReplay(APlayerController* PC, float Real);
+	FReplay Replay;
+	FVector ViewAt = FVector::ZeroVector, TViewAt = FVector::ZeroVector; // 見直しで真ん中に見る所
+	float ViewYaw = 0, ViewPitch = 0, ViewDist = 0, TViewYaw = 0, TViewPitch = 0, TViewDist = 0;
+	bool bBar = false; // 帯を押したまま動かしている
 	void PlaceCamera(const FVector& P, FRotator R, float Real);
 	AActor* SpawnMesh(class UStaticMesh* Mesh);
 	float Loud(const FVector& P) const;
@@ -162,6 +172,6 @@ private:
 	double SecTurn = 0, SecMove = 0; FRotator LastCamRot = FRotator::ZeroRotator; FVector LastCamPos = FVector::ZeroVector; // 画面の動きの量
 	float CamPull = 1; double CamLift = 0;
 	float SecSum = 0, SecMax = 0; int32 SecCount = 0; double SecGame = 0;
-	double CostPawn = 0, CostDust = 0; // 1秒ごとの内訳（秒）
+	double CostPawn = 0, CostDust = 0, CostTape = 0; // 1秒ごとの内訳（秒）
 	float FrameMax = 0, FrameSum = 0; int32 FrameCount = 0;
 };

@@ -16,6 +16,9 @@ public:
 	/** スロー中は低く間のびした音にする */
 	void Update(float RealDt, float Pitch);
 	virtual void BeginPlay() override;
+	// 見直し（Replay.cpp）。鳴らした音を時刻つきで残す
+	struct FNote { double T; ESmash Kind; float Volume, Cut; };
+	TArray<FNote> Tape; double Clock = 0; bool bTape = true;
 
 private:
 	struct FVoice { ESmash Kind; float Left = 0, Jitter = 1, Volume = 0; };

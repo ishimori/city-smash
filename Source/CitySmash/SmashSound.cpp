@@ -294,6 +294,7 @@ void USmashSound::Play(ESmash Kind, float Volume, float Cut)
 {
 	const int32 K = (int32)Kind;
 	if (Volume < 0.02f || Pcm[K].Num() == 0) { return; }
+	if (bTape) { Tape.Add({ Clock, Kind, Volume, Cut }); }
 	// 同じ種類が多すぎるときは、一番小さく聞こえているものと入れ替える
 	int32 Same = 0, Quiet = INDEX_NONE; float Least = 1e9f;
 	for (int32 i = 0; i < Voices.Num(); ++i)

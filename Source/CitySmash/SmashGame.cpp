@@ -196,6 +196,7 @@ void ASmashPawn::BeginPlay()
 	MakeHeli();
 	Dust.Begin(GetWorld());
 	Street.Begin(GetWorld());
+	Replay.Begin(GetWorld(), Street, Dust, Sound);
 	{
 		// 自動確認では、遊んだ人の記録を書き換えない（-ScoreFile= で別のファイルを使える）
 		FString File, Skip;
@@ -281,16 +282,19 @@ void ASmashPawn::MakeGround()
 		return A;
 	};
 	const FLinearColor Grass(0.26f, 0.36f, 0.22f), Road(0.17f, 0.18f, 0.20f), Pad(0.40f, 0.39f, 0.37f), Water(0.05f, 0.30f, 0.45f), Steel(0.62f, 0.16f, 0.07f);
-	const double Wide = City::Wide, Far = 90000;
+	const double Wide = City::Wide, Far = 90000, End = Far * 22; // End=低い所から眺めても、世界の端が見えない遠さ
 	Box(FVector(-Far, -Far * 2, -3500), FVector(Far, City::Quay, City::SeaBed), Water, true); // 海底（見えない）
-	Box(FVector(-Far * 3, -Far * 4, City::SeaZ - 3000), FVector(Far * 3, City::Quay + 10, City::SeaZ), Water, false); // 薄いと光の計算が狂って真っ黒になる
+	Box(FVector(-End, -End, City::SeaZ - 3000), FVector(End, City::Quay + 10, City::SeaZ), Water, false); // 薄いと光の計算が狂って真っ黒になる
 	for (int32 R = 0; R < City::Rows; ++R)
 	{
 		const double Y = City::RowY(R), Z = R * City::Step;
 		const double Y0 = R == 0 ? City::Quay : Y - City::Flat, Y1 = R == City::Rows - 1 ? Far : Y + City::Flat;
 		Box(FVector(-Far, Y0, -3500), FVector(Far, Y1, Z), Grass, true);
 		Box(FVector(-Wide, Y0, Z), FVector(Wide, FMath::Min(Y1, Y + City::Flat), Z + 4), Road, false);
-		if (R == City::Rows - 1) { continue; }
+		// 左右と奥の、遠くの陸地（眺めるだけ）
+		const double Next = R == City::Rows - 1 ? End : City::RowY(R + 1) - City::Flat;
+		for (int32 Side : { -1, 1 }) { Box(FVector(Side < 0 ? -End : Far, Y0, -3500), FVector(Side < 0 ? -Far : End, Next, Z), Grass, false); }
+		if (R == City::Rows - 1) { Box(FVector(-Far, Far, -3500), FVector(Far, End, Z), Grass, false); continue; }
 		// 上の段への坂
 		const double Run = City::RowGap - 2 * City::Flat, Len = FMath::Sqrt(Run * Run + City::Step * City::Step), Roll = FMath::RadiansToDegrees(FMath::Atan2(City::Step, Run));
 		const FVector Mid(0, Y + City::RowGap / 2, Z + City::Step / 2);
@@ -428,6 +432,7 @@ void ASmashPawn::Announce(const FString& Words)
 void ASmashPawn::ResetTower()
 {
 	const double T0 = FPlatformTime::Seconds();
+	Replay.Clear();
 	for (FMissile& M : Missiles) { if (M.Actor) { M.Actor->Destroy(); } }
 	Missiles.Reset();
 	for (FCluster& C : Clusters) { if (C.Actor) { C.Actor->Destroy(); } }
@@ -576,6 +581,7 @@ void ASmashPawn::Fire(const FVector& From, const FVector& Dir)
 	if (Board.Now() == FScoreBoard::EWeapon::Orbit && Orbits.Num()) { return; } // 柱が消えるまで、次は撃てない
 	FScoreBoard::EWeapon Weapon;
 	if (!Board.Spend(Weapon)) { return; }
+	Replay.Shot();
 	if (Weapon == FScoreBoard::EWeapon::Laser) { FireLaser(From, Dir); return; }
 	if (Weapon == FScoreBoard::EWeapon::Cluster) { FireCluster(From, Dir); return; }
 	if (Weapon == FScoreBoard::EWeapon::Orbit) { FireOrbit(From, Dir); return; }
@@ -587,6 +593,7 @@ void ASmashPawn::Fire(const FVector& From, const FVector& Dir)
 	M.Actor->SetActorLocationAndRotation(From, Dir.Rotation());
 	Sound->Play(ESmash::Launch, Tuning.Volume * 0.5f);
 	Keep.Add(M.Actor);
+	Replay.AddProp(M.Actor);
 	Missiles.Add(M);
 	if (bAuto) { UE_LOGF(LogTemp, Display, "SMASH fire t=%.2f", AutoTime); }
 }
@@ -612,6 +619,7 @@ void ASmashPawn::FireCluster(const FVector& From, const FVector& Dir)
 	C.Actor->SetActorLocationAndRotation(From, FRotator(80, Dir.Rotation().Yaw, 0));
 	C.Actor->SetActorScale3D(FVector(1.7));
 	Keep.Add(C.Actor);
+	Replay.AddProp(C.Actor);
 	Clusters.Add(C);
 	Sound->Play(ESmash::Launch, Tuning.Volume * 0.8f);
 	UE_LOGF(LogTemp, Display, "SMASH cluster t=%.2f split=%.0f see=%.0f low=%.0f", AutoTime, Split.Z, See, Low);
@@ -673,6 +681,7 @@ void ASmashPawn::UpdateClusters(float Dt)
 			M.Actor->SetActorLocationAndRotation(Pos, M.Vel.Rotation());
 			M.Actor->SetActorScale3D(FVector(0.9));
 			Keep.Add(M.Actor);
+			Replay.AddProp(M.Actor);
 			Missiles.Add(M);
 		}
 		for (int32 k = 0; k < 40; ++k) { Dust.Spark(Pos, FMath::VRand() * FMath::FRandRange(2500.f, 7000.f), 0.8f); }
@@ -711,6 +720,7 @@ void ASmashPawn::FireOrbit(const FVector& From, const FVector& Dir)
 		C->SetMaterial(0, M);
 		C->SetCastShadow(false);
 		O.Beam[k] = A; O.Paint[k] = M;
+		Replay.AddProp(A);
 	}
 	for (ATower* X : Towers) { if (FVector::DistXY(X->GetActorLocation(), O.Target) < Tuning.OrbitWide) { O.Ahead.Add(X); } }
 	UE_LOGF(LogTemp, Display, "SMASH orbit t=%.2f towers=%d", AutoTime, O.Ahead.Num());
@@ -774,6 +784,7 @@ void ASmashPawn::UpdateOrbits(float Dt)
 			L->RegisterComponent();
 			Lamp->SetActorLocation(O.Target + FVector(0, 0, 5000));
 			Flashes.Add({ Lamp, 0, 12, 4.2f });
+			Replay.AddProp(Lamp);
 			for (int32 k = 0; k < 70; ++k) { Dust.Spark(O.Target + FVector(0, 0, FMath::FRandRange(200.f, 6000.f)), (FMath::VRand() + FVector(0, 0, 0.5)) * FMath::FRandRange(3000.f, 9000.f), 1.5f); }
 		}
 
@@ -863,6 +874,7 @@ void ASmashPawn::FireLaser(const FVector& From, const FVector& Dir)
 		C->SetMaterial(0, M);
 		C->SetCastShadow(false);
 		(k < 3 ? B.Head[k] : B.Body[k - 3]) = A;
+		Replay.AddProp(A);
 		B.Paint[k] = M;
 	}
 	Beams.Add(B);
@@ -924,6 +936,7 @@ void ASmashPawn::Burn(const FVector& P, const FVector& Dir, bool bFirst)
 		L->RegisterComponent();
 		Lamp->SetActorLocation(P - Dir * 500);
 		Flashes.Add({ Lamp, 0, 14, 2.6f });
+		Replay.AddProp(Lamp);
 	}
 	for (int32 i = 0; i < 6; ++i) { const FVector V = FMath::VRand(); Dust.Add(P + V * 350, V * 800 + FVector(0, 0, 350), 600, 1100, 2.2f, 1, 0.4f, FMath::FRandRange(0.5f, 1.0f)); }
 	for (int32 i = 0; i < 16; ++i) { Dust.Spark(P, (FMath::VRand() - Dir * 0.7 + FVector(0, 0, 0.3)) * FMath::FRandRange(1800.f, 6000.f), 1.1f); }
@@ -1161,6 +1174,7 @@ void ASmashPawn::AutoTest(float Dt)
 		if (AutoShots[i] > Prev && AutoShots[i] <= AutoTime)
 		{
 			FScreenshotRequest::RequestScreenshot(ShotDir / FString::Printf(TEXT("t%05.1f.png"), AutoShots[i]), true, false);
+			UE_LOGF(LogTemp, Display, "SMASH clock shot=%.1f game=%.2f replay=%.2f", AutoShots[i], Replay.Now(), Replay.At());
 			UE_LOGF(LogTemp, Display, "SMASH heli pos=(%.0f,%.0f,%.0f) aim=(%.1f,%.1f) slow=%.2f moving=%d", HeliPos.X, HeliPos.Y, HeliPos.Z, Aim.Pitch, Aim.Yaw, Slow, bMoving);
 			int32 St = 0, Fr = 0, Ac = 0, To = 0, Touched = 0, Fz = 0;
 			for (ATower* X : Towers) { X->AddStatus(St, Fr, Ac, To); Touched += X->IsTouched(); Fz += X->NumFrozen(); }
@@ -1179,8 +1193,8 @@ void ASmashPawn::AutoTest(float Dt)
 		for (ATower* X : Towers) { if (X->NumMoving() > 100) { UE_LOGF(LogTemp, Display, "SMASH heavy at=(%.0f,%.0f) floors=%.0f moving=%d frozen=%d busy=%d", X->GetActorLocation().X, X->GetActorLocation().Y, X->Height() / 350, X->NumMoving(), X->NumFrozen(), X->IsBusy()); } }
 		for (ATower* X : Towers) { Light += X->IsLight(); Moving += X->NumMoving(); }
 		UE_LOGF(LogTemp, Display, "SMASH sec %.0f avg=%.1f max=%.0f game=%.1f busy=%d light=%d moving=%d cars=%d slow=%.1f turn=%.1f move=%.0f gpu=%.1f dust=%d", AutoTime, SecSum / SecCount * 1000, SecMax * 1000, SecGame / SecCount, NumBusy(), Light, Moving, Street.Kicked, Slow, SecTurn, SecMove, FPlatformTime::ToMilliseconds(RHIGetGPUFrameCycles()), Dust.Num());
-		UE_LOGF(LogTemp, Display, "SMASH cost %.0f tower=%.1f light=%.1f chain=%.1f dust=%.1f", AutoTime, ATower::CostTick / SecCount * 1000, ATower::CostLight / SecCount * 1000, CostPawn / SecCount * 1000, CostDust / SecCount * 1000);
-		ATower::CostTick = ATower::CostLight = CostPawn = CostDust = 0;
+		UE_LOGF(LogTemp, Display, "SMASH cost %.0f tower=%.1f light=%.1f chain=%.1f dust=%.1f tape=%.2f", AutoTime, ATower::CostTick / SecCount * 1000, ATower::CostLight / SecCount * 1000, CostPawn / SecCount * 1000, CostDust / SecCount * 1000, CostTape / SecCount * 1000);
+		ATower::CostTick = ATower::CostLight = CostPawn = CostDust = CostTape = 0;
 		SecTurn = SecMove = 0;
 		SecSum = SecMax = 0; SecCount = 0; SecGame = 0;
 	}
@@ -1353,6 +1367,7 @@ void ASmashPawn::Explode(const FVector& P, float Rich)
 	L->RegisterComponent();
 	Lamp->SetActorLocation(P + (GetActorLocation() - P).GetSafeNormal() * 700);
 	Flashes.Add({ Lamp, 0, 20 });
+	Replay.AddProp(Lamp);
 	const float Big = Tuning.BlastRadius / 1000;
 	for (int32 i = 0; i < 14 * Rich; ++i) // 炎の玉。冷えると黒っぽい煙になる
 	{
@@ -1667,6 +1682,12 @@ void ASmashPawn::Tick(float Dt)
 	CostGame += FPlatformTime::ToMilliseconds(GGameThreadTime); CostRender += FPlatformTime::ToMilliseconds(GRenderThreadTime); CostGpu += FPlatformTime::ToMilliseconds(RHIGetGPUFrameCycles());
 	if (bAuto && Real > 0.05f) { UE_LOGF(LogTemp, Display, "SMASH slow frame %.0fms at t=%.2f", Real * 1000, AutoTime); }
 	APlayerController* PC = Cast<APlayerController>(GetController());
+	if (Replay.IsOn())
+	{
+		if (bAuto) { AutoTest(Real); }
+		TickReplay(PC, Real);
+		return;
+	}
 	if (PC)
 	{
 		if (PC->WasInputKeyJustPressed(EKeys::V)) { SetMode((EMode)(((int32)Mode + 1) % 3)); }
@@ -1685,6 +1706,7 @@ void ASmashPawn::Tick(float Dt)
 		{
 			bUiClick = true;
 			UE_LOGF(LogTemp, Display, "SMASH button %d", (int32)Hover);
+			if (Hover == FScoreBoard::EDo::Watch) { StartReplay(); return; }
 			if (Hover >= FScoreBoard::EDo::Arm) { Board.Pick((FScoreBoard::EWeapon)((int32)Hover - (int32)FScoreBoard::EDo::Arm)); }
 			else if (Hover != FScoreBoard::EDo::NewCity) { Board.SetChallenge(Hover != FScoreBoard::EDo::Free); }
 			if (Hover == FScoreBoard::EDo::Challenge || Hover == FScoreBoard::EDo::NewCity) { CityNo = NextCity(); }
@@ -1739,4 +1761,97 @@ void ASmashPawn::Tick(float Dt)
 	const double T1 = FPlatformTime::Seconds();
 	UpdateDust(Dt);
 	CostDust += FPlatformTime::Seconds() - T1;
+	const double T2 = FPlatformTime::Seconds();
+	Replay.Record(Dt, Towers, Board.Points(), HeliPos, HeliRot);
+	Board.bScene = Replay.HasScene();
+	CostTape += FPlatformTime::Seconds() - T2;
+}
+
+void ASmashPawn::StartReplay()
+{
+	Replay.Start(Towers, Tuning);
+	if (!Replay.IsOn()) { return; }
+	TViewAt = Tower->GetActorLocation(); TViewDist = 20000; TViewYaw = Aim.Yaw; TViewPitch = -28;
+	Replay.BestView(Towers, TViewAt, TViewDist, TViewYaw, TViewPitch);
+	if (FParse::Param(FCommandLine::Get(), TEXT("SameView"))) { TViewYaw = LastCamRot.Yaw; TViewPitch = LastCamRot.Pitch; TViewAt = LastCamPos + LastCamRot.Vector() * TViewDist; } // 確認用：遊んでいたときと同じ視点で流す
+	ViewAt = TViewAt; ViewDist = TViewDist; ViewYaw = TViewYaw; ViewPitch = TViewPitch;
+	bPressed = bBar = false;
+	Board.Conceal(true);
+	if (Banner) { Banner->SetVisibility(EVisibility::Collapsed); }
+	Marker->SetActorHiddenInGame(true);
+	if (Hint) { Hint->SetText(FText::FromString(TEXT("ドラッグ：回る　　スクロール：寄る・引く　　右クリック：そこを真ん中にする　　Esc：戻る"))); }
+	if (APlayerController* PC = Cast<APlayerController>(GetController())) { PC->CurrentMouseCursor = EMouseCursor::Default; }
+	Freeze(true);
+}
+
+/** 本物の街の計算を止める。エンジンの一時停止を使うと、画面をなめらかにする処理まで止まって、窓の模様がざらつく */
+void ASmashPawn::Freeze(bool bOn)
+{
+	GetWorld()->bShouldSimulatePhysics = !bOn;
+	for (ATower* X : Towers) { X->SetActorTickEnabled(!bOn); }
+	UGameplayStatics::SetGlobalTimeDilation(this, bOn ? 0.0001f : Slow);
+}
+
+void ASmashPawn::StopReplay()
+{
+	Replay.Stop();
+	Board.Conceal(false);
+	Freeze(false);
+	const FVector Vel = HeliVel;
+	SetMode(Mode); // 操作の説明とカーソルを戻す
+	HeliVel = Vel;
+}
+
+void ASmashPawn::TickReplay(APlayerController* PC, float Real)
+{
+	FVector2D Mouse = LastMouse, View(1, 1);
+	FReplay::EDo Hover = FReplay::EDo::None;
+	if (PC && Cursor(PC, Mouse))
+	{
+		int32 W = 0, H = 0; PC->GetViewportSize(W, H); View = FVector2D(W, H);
+		float Frac = 0;
+		Hover = Replay.Under(Mouse, View, Frac);
+		if (PC->WasInputKeyJustPressed(EKeys::LeftMouseButton))
+		{
+			if (Hover == FReplay::EDo::Bar) { bBar = true; }
+			else if (Hover == FReplay::EDo::None) { bPressed = true; }
+			else if (Hover != FReplay::EDo::Back) { UE_LOGF(LogTemp, Display, "SMASH replay button %d at=%.2f", (int32)Hover, Replay.At()); Replay.Press(Hover, 0); }
+			LastMouse = Mouse;
+		}
+		if ((Hover == FReplay::EDo::Back && PC->WasInputKeyJustPressed(EKeys::LeftMouseButton)) || PC->WasInputKeyJustPressed(EKeys::Escape)) { StopReplay(); return; }
+		if (!PC->IsInputKeyDown(EKeys::LeftMouseButton)) { bPressed = bBar = false; }
+		if (bBar) { Replay.Press(FReplay::EDo::Bar, Replay.BarAt(Mouse, View)); }
+		if (bPressed)
+		{
+			TViewYaw += (Mouse.X - LastMouse.X) * 0.25f;
+			TViewPitch = FMath::Clamp(TViewPitch - (Mouse.Y - LastMouse.Y) * 0.2f, -85.f, 8.f);
+		}
+		LastMouse = Mouse;
+		if (PC->WasInputKeyJustPressed(EKeys::MouseScrollUp)) { TViewDist *= 0.9f; }
+		if (PC->WasInputKeyJustPressed(EKeys::MouseScrollDown)) { TViewDist *= 1.1f; }
+		TViewDist = FMath::Clamp(TViewDist, 2500.f, 45000.f);
+		FVector From, Dir;
+		if (PC->WasInputKeyJustPressed(EKeys::RightMouseButton) && PC->DeprojectScreenPositionToWorld(Mouse.X, Mouse.Y, From, Dir)) 
+		{
+			// 横へずらすだけにする（前後には動かさない）
+			const FVector Fwd = FRotator(TViewPitch, TViewYaw, 0).Vector(), Hit = Replay.PickAt(Towers, From, Dir);
+			if (FMath::Abs(Hit.X) < City::Wide + 6000 && Hit.Y > City::Quay - 12000 && Hit.Y < City::RowY(City::Rows - 1) + 8000)
+			{
+				TViewDist = FMath::Clamp((Hit - GetActorLocation()) | Fwd, 4000.0, 45000.0);
+				TViewAt = Hit;
+			}
+		}
+	}
+	const float K = 1 - FMath::Exp(-14 * Real), Slide = 1 - FMath::Exp(-5 * Real);
+	ViewYaw += (TViewYaw - ViewYaw) * K; ViewPitch += (TViewPitch - ViewPitch) * K; ViewDist += (TViewDist - ViewDist) * Slide;
+	ViewAt = FMath::Lerp(ViewAt, TViewAt, (double)Slide);
+	const FRotator R(ViewPitch, ViewYaw, 0);
+	FVector P = ViewAt - R.Vector() * ViewDist;
+	P.Z = FMath::Max(P.Z, City::Surface(P.Y) + 150);
+	PlaceCamera(P, R, Real);
+	Replay.Play(Real, P, ViewAt, R, Hover);
+	FVector At = HeliPos; FRotator Turn = HeliRot;
+	Replay.HeliAt(At, Turn);
+	Heli->SetActorLocationAndRotation(At, Turn);
+	Sound->Update(Real, Replay.Pitch());
 }

@@ -8,7 +8,7 @@ class SWidget;
 /** 点数・残りの弾・結果の画面。崩れた部材の重さに応じて点が入る。 */
 struct FScoreBoard
 {
-	enum class EDo : uint8 { None, Challenge, Free, Retry, NewCity, Arm }; // Challenge=新しい街で勝負、Retry=同じ街で勝負、NewCity=遊び方はそのままで街だけ変える、Arm+n は、n番目の武器を選ぶ
+	enum class EDo : uint8 { None, Challenge, Free, Retry, NewCity, Watch, Arm }; // Watch=崩れる場面を見る、Challenge=新しい街で勝負、Retry=同じ街で勝負、NewCity=遊び方はそのままで街だけ変える、Arm+n は、n番目の武器を選ぶ
 	enum class EWeapon : uint8 { Missile, Laser, Cluster, Orbit, Num };
 	static constexpr int32 MaxAmmo = 30, Arms = (int32)EWeapon::Num;
 	/** 名前、これまでの合計がここに届くと30発勝負でも使える点数、1回の勝負で使える数（30発のうちに数える） */
@@ -25,6 +25,13 @@ struct FScoreBoard
 	bool Spend(EWeapon& Out);
 	void Pick(EWeapon W);
 	EWeapon Now() const { return Weapon; }
+	int64 Points() const { return Score; }
+	/** 見直す場面があるか */
+	bool bScene = false;
+	/** 見直しの間は、点数の画面を全部消す */
+	void Conceal(bool bOn);
+	/** ボタンの上にカーソルがあるか。Wider=見た目より広く受け付ける幅、Frac=ボタンの中での位置（0〜1） */
+	static bool Over(const TSharedPtr<class SBorder>& B, const FVector2D& Pixel, const FVector2D& Screen, double Wider, FVector2D* Frac = nullptr);
 	/** 押せるボタンの上にカーソルがあるか */
 	EDo Under(const FVector2D& Pixel, const FVector2D& Screen) const;
 	/** InAir=まだ爆発していない弾の数、Dt=スローで遅くなる時間、Real=実時間 */
@@ -38,6 +45,8 @@ private:
 	/** 今の遊び方で、その武器を選べるか */
 	bool Can(EWeapon W) const { return !bChallenge || (Total >= Arm[(int32)W].At && Left[(int32)W] > 0); }
 
+	/** 撃ち放題の間は、いつでも見直せる */
+	bool CanWatch() const { return bScene && (bDone || !bChallenge); }
 	/** 勝負の途中では、うっかり押さないように「ちがう街にする」を出さない */
 	bool CanMove() const { return !bDone && (!bChallenge || Ammo == MaxAmmo); }
 
@@ -56,6 +65,6 @@ private:
 	double Shown = 0, Gain = 0;
 	float Timer = 0, GainAge = 9, Quiet = 0, Waited = 0, DoneAge = 0;
 	TSharedPtr<STextBlock> ScoreText, GainText, AmmoText, BestText, SwitchText, ResultText, NoteText, ArmText[Arms];
-	TSharedPtr<SWidget> Panel;
-	TSharedPtr<class SBorder> SwitchButton, AgainButton, RetryButton, FreeButton, CityButton, ArmButton[Arms];
+	TSharedPtr<SWidget> Panel, Roots[3];
+	TSharedPtr<class SBorder> SwitchButton, WatchButton, PeekButton, AgainButton, RetryButton, FreeButton, CityButton, ArmButton[Arms];
 };

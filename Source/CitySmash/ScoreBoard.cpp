@@ -43,14 +43,14 @@ void FScoreBoard::Begin(const FString& InSaveFile, bool bInChallenge)
 	for (int32 i = 0; i < Arms; ++i) { Rack->AddSlot().AutoHeight().HAlign(HAlign_Left).Padding(FMargin(0, i ? 14 : 12, 0, 0))[ Button(ArmButton[i], ArmText[i], 18, Arm[i].Name) ]; }
 	UGameViewportClient* View = GEngine->GameViewport;
 	View->AddViewportWidgetContent(
-		SNew(SBox).HAlign(HAlign_Center).VAlign(VAlign_Top).Padding(FMargin(0, 16)).Visibility(EVisibility::HitTestInvisible)
+		SAssignNew(Roots[0], SBox).HAlign(HAlign_Center).VAlign(VAlign_Top).Padding(FMargin(0, 16)).Visibility(EVisibility::HitTestInvisible)
 		[
 			SNew(SVerticalBox)
 			+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center)[ Text(ScoreText, TEXT("Bold"), 40, White) ]
 			+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center)[ Text(GainText, TEXT("Bold"), 26, Orange) ]
 		]);
 	View->AddViewportWidgetContent(
-		SNew(SBox).HAlign(HAlign_Left).VAlign(VAlign_Top).Padding(FMargin(28, 20)).Visibility(EVisibility::HitTestInvisible)
+		SAssignNew(Roots[1], SBox).HAlign(HAlign_Left).VAlign(VAlign_Top).Padding(FMargin(28, 20)).Visibility(EVisibility::HitTestInvisible)
 		[
 			SNew(SVerticalBox)
 			+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Left)[ Text(AmmoText, TEXT("Bold"), 30, White) ]
@@ -58,11 +58,12 @@ void FScoreBoard::Begin(const FString& InSaveFile, bool bInChallenge)
 			+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Left)[ Rack ]
 		]);
 	View->AddViewportWidgetContent(
-		SNew(SBox).HAlign(HAlign_Right).VAlign(VAlign_Top).Padding(FMargin(28, 24)).Visibility(EVisibility::HitTestInvisible)
+		SAssignNew(Roots[2], SBox).HAlign(HAlign_Right).VAlign(VAlign_Top).Padding(FMargin(28, 24)).Visibility(EVisibility::HitTestInvisible)
 		[
 			SNew(SVerticalBox)
 			+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Right)[ Button(SwitchButton, SwitchText, 16, TEXT("")) ]
 			+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Right).Padding(FMargin(0, 30, 0, 0))[ Button(CityButton, Label, 16, TEXT("ちがう街にする")) ]
+			+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Right).Padding(FMargin(0, 30, 0, 0))[ Button(PeekButton, Label, 16, TEXT("崩れる場面を見る")) ]
 		]);
 	View->AddViewportWidgetContent(
 		SAssignNew(Panel, SBox).HAlign(HAlign_Center).VAlign(VAlign_Center).Visibility(EVisibility::Collapsed)
@@ -72,6 +73,7 @@ void FScoreBoard::Begin(const FString& InSaveFile, bool bInChallenge)
 				SNew(SVerticalBox)
 				+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center)[ Text(ResultText, TEXT("Bold"), 54, White) ]
 				+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center).Padding(FMargin(0, 10, 0, 24))[ Text(NoteText, TEXT("Regular"), 20, Pale) ]
+				+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center).Padding(FMargin(0, 0, 0, 30))[ Button(WatchButton, Label, 22, TEXT("▶  崩れる場面を見る")) ]
 				+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center)
 				[
 					SNew(SHorizontalBox)
@@ -118,26 +120,37 @@ bool FScoreBoard::Spend(EWeapon& Out)
 	return true;
 }
 
-FScoreBoard::EDo FScoreBoard::Under(const FVector2D& Pixel, const FVector2D& Screen) const
+void FScoreBoard::Conceal(bool bOn)
+{
+	DoneAge = 0; // 戻った勢いで、別のボタンを押してしまわないように
+	for (TSharedPtr<SWidget>& R : Roots) { if (R) { R->SetVisibility(bOn ? EVisibility::Collapsed : EVisibility::HitTestInvisible); } }
+	if (bOn && Panel) { Panel->SetVisibility(EVisibility::Collapsed); } else { Show(); }
+}
+
+bool FScoreBoard::Over(const TSharedPtr<SBorder>& B, const FVector2D& Pixel, const FVector2D& Screen, double Wider, FVector2D* Frac)
 {
 	const TSharedPtr<SViewport> View = GEngine && GEngine->GameViewport ? GEngine->GameViewport->GetGameViewportWidget() : nullptr;
-	if (!View || !SwitchButton || Screen.X < 1 || Screen.Y < 1) { return EDo::None; }
-	const FGeometry& G = View->GetCachedGeometry();
-	const FVector2D At(G.LocalToAbsolute(Pixel / Screen * FVector2D(G.GetLocalSize())));
-	// 少し外れただけで弾を無駄に撃たないように、見た目よりひとまわり広く受け付ける
-	const double Wider = 14 * G.GetAbsoluteSize().X / FMath::Max(1.0, (double)G.GetLocalSize().X);
-	auto In = [&](const TSharedPtr<SBorder>& B)
-	{
-		const FGeometry& R = B->GetCachedGeometry();
-		return FBox2D(FVector2D(R.GetAbsolutePosition()), FVector2D(R.GetAbsolutePosition()) + FVector2D(R.GetAbsoluteSize())).ExpandBy(Wider).IsInside(At);
-	};
+	if (!View || !B || Screen.X < 1 || Screen.Y < 1) { return false; }
+	const FGeometry& G = View->GetCachedGeometry(); const FGeometry& R = B->GetCachedGeometry();
+	const FVector2D At(G.LocalToAbsolute(Pixel / Screen * FVector2D(G.GetLocalSize()))), P(R.GetAbsolutePosition()), Size(R.GetAbsoluteSize());
+	if (Size.X < 1 || Size.Y < 1) { return false; }
+	if (Frac) { *Frac = (At - P) / Size; }
+	return FBox2D(P, P + Size).ExpandBy(Wider * G.GetAbsoluteSize().X / FMath::Max(1.0, (double)G.GetLocalSize().X)).IsInside(At);
+}
+
+FScoreBoard::EDo FScoreBoard::Under(const FVector2D& Pixel, const FVector2D& Screen) const
+{
+	if (!SwitchButton) { return EDo::None; }
+	auto In = [&](const TSharedPtr<SBorder>& B) { return Over(B, Pixel, Screen, 14); }; // 少し外れただけで弾を無駄に撃たないように、見た目よりひとまわり広く受け付ける
 	if (bDone)
 	{
 		if (DoneAge < 0.8f) { return EDo::None; } // 撃っている勢いで、出たばかりのボタンを押してしまわないように
+		if (CanWatch() && In(WatchButton)) { return EDo::Watch; }
 		return In(AgainButton) ? EDo::Challenge : In(RetryButton) ? EDo::Retry : In(FreeButton) ? EDo::Free : EDo::None;
 	}
 	for (int32 i = 0; i < Arms; ++i) { if (In(ArmButton[i])) { return (EDo)((int32)EDo::Arm + i); } }
 	if (CanMove() && In(CityButton)) { return EDo::NewCity; }
+	if (CanWatch() && In(PeekButton)) { return EDo::Watch; }
 	return In(SwitchButton) ? (bChallenge ? EDo::Free : EDo::Challenge) : EDo::None;
 }
 
@@ -174,6 +187,7 @@ void FScoreBoard::Tick(float Dt, float Real, const TArray<TObjectPtr<ATower>>& T
 	for (int32 i = 0; i < Arms; ++i) { Paint(ArmButton[i], (int32)Hover == (int32)EDo::Arm + i && Can((EWeapon)i), (int32)Weapon == i); }
 	Paint(AgainButton, bDone && Hover == EDo::Challenge, true);
 	Paint(CityButton, Hover == EDo::NewCity, false);
+	Paint(WatchButton, Hover == EDo::Watch, false); Paint(PeekButton, Hover == EDo::Watch, false);
 	Paint(RetryButton, bDone && Hover == EDo::Retry, false);
 	Paint(FreeButton, bDone && Hover == EDo::Free, false);
 }
@@ -231,5 +245,7 @@ void FScoreBoard::Show()
 	}
 	SwitchButton->SetVisibility(bDone ? EVisibility::Hidden : EVisibility::HitTestInvisible);
 	CityButton->SetVisibility(CanMove() ? EVisibility::HitTestInvisible : EVisibility::Hidden);
+	PeekButton->SetVisibility(!bDone && CanWatch() ? EVisibility::HitTestInvisible : EVisibility::Hidden);
+	WatchButton->SetVisibility(CanWatch() ? EVisibility::HitTestInvisible : EVisibility::Collapsed);
 	Panel->SetVisibility(bDone ? EVisibility::HitTestInvisible : EVisibility::Collapsed);
 }

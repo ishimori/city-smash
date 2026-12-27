@@ -1,4 +1,5 @@
 #include "Street.h"
+#include "Algo/BinarySearch.h"
 #include "City.h"
 #include "Shapes.h"
 #include "Components/InstancedStaticMeshComponent.h"
@@ -261,7 +262,42 @@ void FStreet::Kick(const FVector& P, double Radius, double Speed)
 		T.Vel += (D.GetSafeNormal2D() * FMath::FRandRange(0.4f, 1.f) + FVector(0, 0, FMath::FRandRange(0.5f, 1.f))) * Speed * Fall / FMath::Sqrt(T.Heavy);
 		T.Spin += FMath::VRand() * FMath::FRandRange(1.5f, 6.f) * Fall;
 		T.Age = 0;
-		if (!T.bMoving) { T.bMoving = true; Moving.Add(i); Kicked += !T.bMoved; if (!T.bMoved) { SetPool(T, false); } T.bMoved = true; }
+		if (!T.bMoving) { Note(i); T.bMoving = true; Moving.Add(i); Kicked += !T.bMoved; if (!T.bMoved) { SetPool(T, false); } T.bMoved = true; }
+	}
+}
+
+void FStreet::Note(int32 i)
+{
+	if (bTape) { Tape.FindOrAdd(i).Spots.Add({ Clock, FVector3f(Things[i].Now.GetLocation()), FQuat4f(Things[i].Now.GetRotation()) }); }
+}
+
+void FStreet::ShowTape(double T)
+{
+	for (auto& K : Tape)
+	{
+		FThing& X = Things[K.Key];
+		FPath& Path = K.Value;
+		UInstancedStaticMeshComponent* C = Meshes[X.Mesh].Get();
+		if (!C || !Path.Spots.Num()) { continue; }
+		const int32 i = Algo::UpperBoundBy(Path.Spots, T, &FSpot::T) - 1;
+		const bool bEnd = i < 0 || i + 1 >= Path.Spots.Num();
+		if (bEnd && Path.Shown == i) { continue; } // もう動かない
+		const FSpot& A = Path.Spots[FMath::Max(0, i)]; const FSpot& B = Path.Spots[FMath::Min(i + 1, Path.Spots.Num() - 1)];
+		const float F = i < 0 ? 0 : FMath::Clamp((T - A.T) / FMath::Max(1e-4, B.T - A.T), 0.0, 1.0);
+		C->UpdateInstanceTransform(X.Index, FTransform(FQuat(FQuat4f::Slerp(A.Q, B.Q, F)), FVector(FMath::Lerp(A.P, B.P, F)), X.Home.GetScale3D()), true, true, true);
+		if ((Path.Shown < 0) != (i < 0) || Path.Shown == -2) { SetPool(X, i < 0); }
+		Path.Shown = i;
+	}
+}
+
+void FStreet::Unstash()
+{
+	bTape = true;
+	for (auto& K : Tape)
+	{
+		FThing& X = Things[K.Key];
+		if (Meshes[X.Mesh].IsValid()) { Meshes[X.Mesh]->UpdateInstanceTransform(X.Index, X.Now, true, true, true); }
+		SetPool(X, !X.bMoved);
 	}
 }
 
@@ -300,6 +336,8 @@ void FStreet::Tick(float Dt)
 		if (T.Age > 12) { bRest = true; }
 		T.Now.SetLocation(P); T.Now.SetRotation(Q);
 		C->UpdateInstanceTransform(T.Index, T.Now, true, true, true);
+		const FPath* Path = Tape.Find(Moving[m]);
+		if (bRest || !Path || Clock - Path->Spots.Last().T > 0.045) { Note(Moving[m]); }
 		if (bRest) { T.bMoving = false; T.Vel = T.Spin = FVector::ZeroVector; Moving.RemoveAtSwap(m); }
 	}
 }

@@ -1,5 +1,6 @@
 #include "Dust.h"
 #include "City.h"
+#include "Algo/BinarySearch.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
@@ -28,6 +29,7 @@ void FDust::Add(const FVector& Pos, const FVector& Vel, float Size, float Grow, 
 	FPuff P{ Pos, Vel, Size, Grow, Life * FMath::FRandRange(0.75f, 1.25f), Amount, Bright * FMath::FRandRange(0.88f, 1.08f), Hot };
 	P.Roll = FMath::FRandRange(-25.f, 25.f); P.Spin = FMath::FRandRange(-5.f, 5.f); P.Seed = FMath::FRandRange(0.f, 60.f);
 	Puffs.Add(P);
+	if (bTape) { Tape.Add({ Clock, P }); }
 }
 
 void FDust::Spark(const FVector& Pos, const FVector& Vel, float Life)
@@ -36,6 +38,36 @@ void FDust::Spark(const FVector& Pos, const FVector& Vel, float Life)
 	FPuff P{ Pos, Vel, 55, 0, Life * FMath::FRandRange(0.6f, 1.3f), 1, 1, 1 };
 	P.Seed = -1; P.bSpark = true;
 	Puffs.Add(P);
+	if (bTape) { Tape.Add({ Clock, P }); }
+}
+
+bool FDust::Step(FPuff& P, float Dt)
+{
+	P.Age += Dt;
+	if (P.Age > P.Life) { return false; }
+	P.Vel *= FMath::Exp((P.bSpark ? -0.6f : -1.1f) * Dt);
+	if (P.bSpark) { P.Vel.Z -= 2000 * Dt; P.Pos += P.Vel * Dt; }
+	else { P.Pos += (P.Vel + FVector(-60, -40, 45)) * Dt; } // ゆるい風
+	P.Roll += P.Spin * Dt;
+	P.Pos.Z = FMath::Max(P.Pos.Z, City::Surface(P.Pos.Y) + 200);
+	return true;
+}
+
+void FDust::ShowTape(double T)
+{
+	Puffs.Reset();
+	AddTape(T - 14, T); // 一番長く残る煙より前から
+}
+
+void FDust::AddTape(double From, double To)
+{
+	for (int32 i = Algo::UpperBoundBy(Tape, From, &FNote::T); i < Tape.Num() && Tape[i].T <= To && Puffs.Num() < Max; ++i)
+	{
+		FPuff P = Tape[i].Puff;
+		bool bAlive = true;
+		for (double Left = To - Tape[i].T; Left > 0 && bAlive; Left -= 0.04) { bAlive = Step(P, FMath::Min(Left, 0.04)); }
+		if (bAlive) { Puffs.Add(P); }
+	}
 }
 
 void FDust::Tick(float Dt, const FVector& Eye, const FRotator& View)
@@ -45,13 +77,7 @@ void FDust::Tick(float Dt, const FVector& Eye, const FRotator& View)
 	for (int32 i = Puffs.Num() - 1; i >= 0; --i)
 	{
 		FPuff& P = Puffs[i];
-		P.Age += Dt;
-		if (P.Age > P.Life) { Puffs.RemoveAtSwap(i); continue; }
-		P.Vel *= FMath::Exp((P.bSpark ? -0.6f : -1.1f) * Dt);
-		if (P.bSpark) { P.Vel.Z -= 2000 * Dt; P.Pos += P.Vel * Dt; }
-		else { P.Pos += (P.Vel + FVector(-60, -40, 45)) * Dt; } // ゆるい風
-		P.Roll += P.Spin * Dt;
-		P.Pos.Z = FMath::Max(P.Pos.Z, City::Surface(P.Pos.Y) + 200);
+		if (!Step(P, Dt)) { Puffs.RemoveAtSwap(i); continue; }
 		P.Far = FVector::Dist(P.Pos, Eye);
 	}
 	Puffs.Sort([](const FPuff& A, const FPuff& B) { return A.Far > B.Far; }); // 奥から順に重ねる

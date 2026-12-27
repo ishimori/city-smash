@@ -565,7 +565,7 @@ void ATower::Build(UTowerType* InType, const FTuning& InTuning)
 
 void ATower::HideBehind(UInstancedStaticMeshComponent* InShell, int32 InIndex)
 {
-	Shell = InShell; ShellIndex = InIndex;
+	Shell = InShell; ShellIndex = HomeIndex = InIndex;
 	Comp->SetVisibility(false);
 }
 
@@ -581,7 +581,42 @@ void ATower::Reveal()
 	Comp->SetVisibility(true);
 	// 描画が追いつくまで重ねておくと二重に見えるので、同じコマで入れ替える
 	if (Shell.IsValid()) { Shell->UpdateInstanceTransform(ShellIndex, FTransform(FQuat::Identity, GetActorLocation(), FVector::ZeroVector), true, true, true); }
-	ShellIndex = INDEX_NONE;
+	ShellIndex = INDEX_NONE; bShellOn = false;
+}
+
+void ATower::ShowShell(bool bOn)
+{
+	if (bOn == bShellOn || !Shell.IsValid() || HomeIndex == INDEX_NONE) { return; }
+	bShellOn = bOn;
+	Shell->UpdateInstanceTransform(HomeIndex, FTransform(FQuat::Identity, GetActorLocation(), bOn ? FVector::OneVector : FVector::ZeroVector), true, true, true);
+}
+
+void ATower::Conceal(bool bOn)
+{
+	SetActorHiddenInGame(bOn);
+	if (!bOn && IsReal()) { ShowShell(false); }
+}
+
+void ATower::BeGhost()
+{
+	SetActorTickEnabled(false);
+	Comp->DestroyPhysicsState();
+	if (FGeometryDynamicCollection* DC = Comp->GetDynamicCollection()) { for (int32 b = 0; b < Type->RestCS.Num(); ++b) { DC->SetHasParent(b, false); } }
+	SetActorHiddenInGame(true);
+}
+
+void ATower::SetGhostPose(TArray<FTransform>&& P) { Comp->SetRestState(MoveTemp(P)); }
+
+void ATower::GetLook(float (&Look)[8]) const
+{
+	const TArray<float>& D = Comp->GetCustomPrimitiveData().Data;
+	for (int32 k = 0; k < 8; ++k) { Look[k] = D.IsValidIndex(k) ? D[k] : 0; }
+}
+
+void ATower::SetLook(const float (&Look)[8])
+{
+	float Now[8]; GetLook(Now);
+	for (int32 k = 0; k < 8; ++k) { if (Now[k] != Look[k]) { Comp->SetCustomPrimitiveDataFloat(k, Look[k]); } }
 }
 
 /** 部材や破片の、いま実際に動いている一番上の塊 */

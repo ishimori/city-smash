@@ -109,6 +109,22 @@ class ATower : public AActor
 public:
 	ATower();
 	void Build(UTowerType* InType, const FTuning& InTuning);
+
+	// 見直し（Replay.cpp）
+	friend class FReplay;
+	/** 壊れ始めて、本物の形に替わったか */
+	bool IsReal() const { return ShellIndex == INDEX_NONE; }
+	/** 見直しの間、本物を隠す */
+	void Conceal(bool bOn);
+	/** 壊れる前の形を、また見せる */
+	void ShowShell(bool bOn);
+	/** 身代わりにする。計算はせず、渡された位置に描くだけ */
+	void BeGhost();
+	void SetGhostPose(TArray<FTransform>&& P);
+	/** 熱さ・色合い・窓明かり */
+	void GetLook(float (&Look)[8]) const;
+	void SetLook(const float (&Look)[8]);
+
 	/** 壊れるまでの間、代わりに描く形を決める */
 	void HideBehind(class UInstancedStaticMeshComponent* InShell, int32 InIndex);
 	/** 壁の色合い（0〜5） */
@@ -190,7 +206,7 @@ private:
 	void ReadState();
 	/** 代わりの形を消して、壊れる本物を見せる */
 	void Reveal();
-	TWeakObjectPtr<class UInstancedStaticMeshComponent> Shell; int32 ShellIndex = INDEX_NONE;
+	TWeakObjectPtr<class UInstancedStaticMeshComponent> Shell; int32 ShellIndex = INDEX_NONE, HomeIndex = INDEX_NONE; bool bShellOn = true; // HomeIndex=壊れた後も覚えておく番号
 	/** いまの部材・かけらの位置（ビルから見た座標） */
 	const TArray<FTransform3f>& Poses() const;
 
