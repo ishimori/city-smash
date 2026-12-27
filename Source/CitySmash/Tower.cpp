@@ -970,7 +970,12 @@ void ATower::Tick(float Dt)
 		if (--Pending[i].Delay <= 0) { TFunction<void()> Run = MoveTemp(Pending[i].Run); Pending.RemoveAt(i); Run(); }
 	}
 	SolveTimer += Dt;
-	if (bTouched && SolveTimer > 0.05f) { Solve(SolveTimer); SnapFalling(); SolveTimer = 0; }
+	if (bTouched && SolveTimer > 0.05f) {
+		Solve(SolveTimer); SnapFalling(); SolveTimer = 0;
+		double Sum = 0;
+		for (const FElement& E : Elements) { if (!E.bStanding && E.Kind != EKind::Foundation) { Sum += E.Mass; } }
+		LostKg = FMath::Max(LostKg, Sum);
+	}
 	else if (!bTouched) { SolveTimer = 0; }
 }
 

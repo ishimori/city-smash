@@ -2,6 +2,7 @@
 #include "GameFramework/GameModeBase.h"
 #include "GameFramework/Pawn.h"
 #include "Dust.h"
+#include "ScoreBoard.h"
 #include "Street.h"
 #include "Tower.h"
 #include "SmashGame.generated.h"
@@ -79,6 +80,8 @@ private:
 	void UpdateDust(float Dt);
 	FDust Dust;
 	FStreet Street;
+	FScoreBoard Board;
+	bool bUiClick = false; // このコマのクリックは、画面のボタンを押した
 	FTuning Tuning;
 
 	EMode Mode = EMode::Mouse;

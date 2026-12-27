@@ -142,6 +142,13 @@ void ASmashPawn::BeginPlay()
 	MakeHeli();
 	Dust.Begin(GetWorld());
 	Street.Begin(GetWorld());
+	{
+		// 自動確認では、遊んだ人の記録を書き換えない（-ScoreFile= で別のファイルを使える）
+		FString File, Skip;
+		const TCHAR* Cmd = FCommandLine::Get();
+		if (!FParse::Value(Cmd, TEXT("-ScoreFile="), File) && !FParse::Value(Cmd, TEXT("-Keys="), Skip) && !FParse::Value(Cmd, TEXT("-Auto="), Skip) && !FParse::Value(Cmd, TEXT("-Shots="), Skip)) { File = FPaths::ProjectSavedDir() / TEXT("Score.txt"); }
+		Board.Begin(File, !FParse::Param(Cmd, TEXT("Free")));
+	}
 	ResetTower();
 
 	if (GEngine && GEngine->GameViewport)
@@ -163,7 +170,7 @@ void ASmashPawn::BeginPlay()
 				.Text(FText::FromString(TEXT("＋")))
 			]);
 		GEngine->GameViewport->AddViewportWidgetContent(
-			SNew(SBox).HAlign(HAlign_Center).VAlign(VAlign_Top).Padding(60).Visibility(EVisibility::HitTestInvisible)
+			SNew(SBox).HAlign(HAlign_Center).VAlign(VAlign_Top).Padding(130).Visibility(EVisibility::HitTestInvisible)
 			[
 				SAssignNew(Banner, STextBlock)
 				.Font(FCoreStyle::GetDefaultFontStyle("Bold", 44))
@@ -380,6 +387,7 @@ void ASmashPawn::ResetTower()
 	SeenSnaps = 0; AutoSlowLeft = AutoSlowWait = 0;
 	bTrack = true;
 	Chain = 0; BannerLeft = 0;
+	Board.Reset();
 	// 建て直した壁の中に閉じ込められないように、ビルの外へ出す
 	for (ATower* T : Towers)
 	{
@@ -404,6 +412,7 @@ bool ASmashPawn::Trace(const FVector& A, const FVector& B, float& OutT, bool bSt
 
 void ASmashPawn::Fire(const FVector& From, const FVector& Dir)
 {
+	if (!Board.Spend()) { return; }
 	FMissile M;
 	M.Pos = From;
 	M.Vel = Dir * Tuning.MissileSpeed;
@@ -614,6 +623,7 @@ void ASmashPawn::AutoTest(float Dt)
 			for (ATower* X : Towers) { X->AddStatus(St, Fr, Ac, To); Touched += X->IsTouched(); Fz += X->NumFrozen(); }
 			UE_LOGF(LogTemp, Display, "SMASH t=%.1f touched=%d chain=%d standing=%d/%d released=%d active=%d frozen=%d frame avg=%.1fms max=%.1fms game=%.1f render=%.1f gpu=%.1f", AutoTime, Touched, Chain, St, To, Fr, Ac, Fz, FrameSum / FMath::Max(1, FrameCount) * 1000, FrameMax * 1000, CostGame / FMath::Max(1, FrameCount), CostRender / FMath::Max(1, FrameCount), CostGpu / FMath::Max(1, FrameCount));
 			for (ATower* X : Towers) { if (X->HasFallen()) { UE_LOGF(LogTemp, Display, "SMASH fallen %ls", *X->Top()); } }
+			for (ATower* X : Towers) { if (X->LostMass() > 0) { UE_LOGF(LogTemp, Display, "SMASH weight at=(%.0f,%.0f) floors=%.0f lost=%.0ft full=%.0ft", X->GetActorLocation().X, X->GetActorLocation().Y, X->Height() / 350, X->LostMass() / 1000, X->FullMass() / 1000); } }
 			FrameMax = FrameSum = 0; FrameCount = 0; CostGame = CostRender = CostGpu = 0;
 		}
 	}
@@ -621,7 +631,9 @@ void ASmashPawn::AutoTest(float Dt)
 	SecSum += Dt; SecMax = FMath::Max(SecMax, Dt); ++SecCount; SecGame += FPlatformTime::ToMilliseconds(GGameThreadTime);
 	if (SecSum >= 1)
 	{
+		Board.Log(AutoTime);
 		int32 Light = 0, Moving = 0;
+		for (ATower* X : Towers) { if (X->NumMoving() > 100) { UE_LOGF(LogTemp, Display, "SMASH heavy at=(%.0f,%.0f) floors=%.0f moving=%d frozen=%d busy=%d", X->GetActorLocation().X, X->GetActorLocation().Y, X->Height() / 350, X->NumMoving(), X->NumFrozen(), X->IsBusy()); } }
 		for (ATower* X : Towers) { Light += X->IsLight(); Moving += X->NumMoving(); }
 		UE_LOGF(LogTemp, Display, "SMASH sec %.0f avg=%.1f max=%.0f game=%.1f busy=%d light=%d moving=%d cars=%d slow=%.1f turn=%.1f move=%.0f gpu=%.1f dust=%d", AutoTime, SecSum / SecCount * 1000, SecMax * 1000, SecGame / SecCount, NumBusy(), Light, Moving, Street.Kicked, Slow, SecTurn, SecMove, FPlatformTime::ToMilliseconds(RHIGetGPUFrameCycles()), Dust.Num());
 		UE_LOGF(LogTemp, Display, "SMASH cost %.0f tower=%.1f light=%.1f chain=%.1f dust=%.1f", AutoTime, ATower::CostTick / SecCount * 1000, ATower::CostLight / SecCount * 1000, CostPawn / SecCount * 1000, CostDust / SecCount * 1000);
@@ -880,7 +892,7 @@ FVector ASmashPawn::SteerByMouse(APlayerController* PC, float Real)
 	FVector From = GetActorLocation(), Dir = Aim.Vector(), Target;
 
 	// 左：動かさずに離せばその場所へミサイル、動かせば見回す
-	if (PC->WasInputKeyJustPressed(EKeys::LeftMouseButton)) { bPressed = true; Dragged = 0; LastMouse = PressMouse = Mouse; }
+	if (PC->WasInputKeyJustPressed(EKeys::LeftMouseButton) && !bUiClick) { bPressed = true; Dragged = 0; LastMouse = PressMouse = Mouse; }
 	if (bPressed && PC->IsInputKeyDown(EKeys::LeftMouseButton))
 	{
 		const FVector2D D = Mouse - LastMouse;
@@ -1026,7 +1038,7 @@ void ASmashPawn::TickOrbit(APlayerController* PC, float Real)
 		Cursor(PC, Mouse);
 		const bool bLeft = PC->IsInputKeyDown(EKeys::LeftMouseButton), bRight = PC->IsInputKeyDown(EKeys::RightMouseButton);
 		const bool bDown = bLeft || bRight;
-		if (PC->WasInputKeyJustPressed(EKeys::LeftMouseButton) || PC->WasInputKeyJustPressed(EKeys::RightMouseButton))
+		if (!bUiClick && (PC->WasInputKeyJustPressed(EKeys::LeftMouseButton) || PC->WasInputKeyJustPressed(EKeys::RightMouseButton)))
 		{
 			bPressed = true; Dragged = 0; LastMouse = PressMouse = Mouse;
 		}
@@ -1079,6 +1091,22 @@ void ASmashPawn::Tick(float Dt)
 		if (PC->WasInputKeyJustPressed(EKeys::R)) { ResetTower(); }
 		if (PC->WasInputKeyJustPressed(EKeys::Escape)) { UKismetSystemLibrary::QuitGame(this, PC, EQuitPreference::Quit, true); }
 	}
+	// 画面のボタン
+	bUiClick = false;
+	FScoreBoard::EDo Hover = FScoreBoard::EDo::None;
+	FVector2D At; int32 ViewW = 0, ViewH = 0;
+	if (PC && Mode != EMode::Keys && Cursor(PC, At))
+	{
+		PC->GetViewportSize(ViewW, ViewH);
+		Hover = Board.Under(At, FVector2D(ViewW, ViewH));
+		if (Hover != FScoreBoard::EDo::None && PC->WasInputKeyJustPressed(EKeys::LeftMouseButton))
+		{
+			bUiClick = true;
+			UE_LOGF(LogTemp, Display, "SMASH button %d", (int32)Hover);
+			Board.SetChallenge(Hover == FScoreBoard::EDo::Challenge);
+			if (Hover == FScoreBoard::EDo::Challenge) { ResetTower(); } // 撃ち放題は、今の街のまま続ける
+		}
+	}
 	// 倒れるビルが空中で折れた瞬間に、自動で少しの間スローにする
 	AutoSlowLeft -= Real; AutoSlowWait -= Real;
 	int32 Snaps = 0, Now = 0;
@@ -1096,6 +1124,7 @@ void ASmashPawn::Tick(float Dt)
 	const double T0 = FPlatformTime::Seconds();
 	UpdateMissiles(Dt);
 	UpdateChain(Dt, Real);
+	Board.Tick(Dt, Real, Towers, Missiles.Num() + Seconds.Num(), Hover);
 	CostPawn += FPlatformTime::Seconds() - T0;
 
 	// 外れた部材と窓の数に合わせて、崩れる音・地響き・ガラスの音を重ねる

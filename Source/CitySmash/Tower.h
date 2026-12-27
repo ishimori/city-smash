@@ -84,6 +84,11 @@ public:
 	int32 NumReleased() const;
 	/** まだ立っている部材の割合（0〜1） */
 	float StandingRatio() const;
+	/** 崩れた部材の重さ（kg）。丸ごと倒れた上の階も数える。0.05秒おきに数え直す */
+	double LostMass() const { return LostKg; }
+	double FullMass() const { return Type->Above[0]; }
+	/** まだ崩れている最中か */
+	bool IsMoving() const { return bLight ? bMoving : IsBusy(); }
 	/** 倒れる塊が途中で折れた回数 */
 	int32 Snaps = 0;
 	/** 部材が外れた場所（世界座標）。土煙を出したら空にする */
@@ -170,6 +175,7 @@ private:
 	bool bTouched = false;
 	bool bFallen = false;          // 一部でも倒れ始めた
 	bool bShoved = false;          // 隣に押されて倒れた
+	double LostKg = 0;
 	float Load = 0;                // 隣から受けた力の積み重ね
 	float WakeTimer = 0, SettleTimer = 0, Age = 0, LastBreak = 0;
 	// 物理の計算側だけが触る（Num は表示用）
