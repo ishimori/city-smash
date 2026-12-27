@@ -151,7 +151,8 @@ private:
 	EMode Mode = EMode::Mouse;
 	// 街の周りを回る操作（EMode::Mouse）。角度は街の真ん中から見たヘリの方角（度）
 	double RingAngle = 60, RingSpeed = 0, RingPush = 0; // RingPush=崩れたビルから外へよけている量
-	float RingZoom = 0.5f, TRingZoom = 0.5f, HoldTime = 0, HoldSide = 0;
+	float RingZoom = 0.5f, TRingZoom = 0.5f, HoldTime = 0;
+	float Cruise = 0, Coast = 0, LastSide = 1;           // 回る強さ（-1〜1）、キーを離してからの秒数、最後に押した向き
 	FRotator LookOff = FRotator::ZeroRotator;           // 見回して、街の正面からずらした向き
 	bool bStick = false; double StickFrom = 0;          // 右ボタンを押したまま左右に動かしている
 	FVector2D AutoCursor = FVector2D(0.5, 0.5);

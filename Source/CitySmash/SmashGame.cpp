@@ -1312,12 +1312,12 @@ void ASmashPawn::SetMode(EMode NewMode)
 	const bool bBack = NewMode == EMode::Mouse && Mode != EMode::Mouse;
 	Mode = NewMode;
 	MouseWait = 0.4f;
-	bPressed = bStick = false;
+	bPressed = bStick = false; Cruise = 0;
 	HeliVel = FVector::ZeroVector;
 	if (bBack) { RingAngle = HeliPos.Rotation().Yaw; RingSpeed = RingPush = 0; LookOff = FRotator::ZeroRotator; } // 街の周りへ戻る
 	if (Mode == EMode::Orbit) { TYaw = Yaw = HeliPos.Rotation().Yaw; } // ヘリのいる方角から眺め始める
 	if (Hint) { Hint->SetText(FText::FromString(
-		Mode == EMode::Mouse ? TEXT("← →：街の周りを回る（右ボタンを押したまま左右でも）　　左クリック：撃つ　　スクロール：寄る・離れる　　左ドラッグ：見回す　　R：同じ街でやり直す　　V：操作を切り替える　　Esc：終了") :
+		Mode == EMode::Mouse ? TEXT("← →：街の周りを回る（右ボタンを押したまま左右でも。右クリックで止まる）　　左クリック：撃つ　　スクロール：寄る・離れる　　左ドラッグ：見回す　　R：同じ街でやり直す　　V：操作を切り替える　　Esc：終了") :
 		Mode == EMode::Orbit ? TEXT("【眺める】クリック：ミサイル　　ドラッグ：回る　　スクロール：寄る・引く　　スペース：スロー　　R：同じ街でやり直す　　V：操作を切り替える　　Esc：終了") :
 		TEXT("【キーボード】マウス：狙う　　クリック：ミサイル　　W A S D：移動　　E / Q：上昇 / 下降　　スペース：スロー　　R：同じ街でやり直す　　V：操作を切り替える　　Esc：終了"))); }
 	if (Reticle) { Reticle->SetVisibility(Mode == EMode::Keys ? EVisibility::HitTestInvisible : EVisibility::Collapsed); }
@@ -1469,22 +1469,35 @@ float ASmashPawn::SteerByMouse(APlayerController* PC, float Real)
 	if (PC->WasInputKeyJustPressed(EKeys::MouseScrollDown)) { TRingZoom += 0.1f; }
 	TRingZoom = FMath::Clamp(TRingZoom, 0.f, 1.f);
 
-	// 左右：押している間だけ回る。軽く押せば少し、押し続けるとだんだん速く
-	auto Down = [&](const FKey& A, const FKey& B) { return PC->IsInputKeyDown(A) || PC->IsInputKeyDown(B) ? 1.f : 0.f; };
-	float Push = Down(EKeys::Right, EKeys::D) - Down(EKeys::Left, EKeys::A);
-	HoldTime = Push != 0 && Push == HoldSide ? HoldTime + Real : 0;
-	HoldSide = Push;
-	Push *= FMath::Lerp(0.4f, 1.f, FMath::SmoothStep(0.f, 1.2f, HoldTime));
-	// 右ボタンを押したまま左右に動かすと、押した所から離れるほど速く回る
+	// 左右：押した向きへ回り、離した後もしばらく進む。押し続けるとだんだん速く
+	const bool bRight = PC->IsInputKeyDown(EKeys::Right) || PC->IsInputKeyDown(EKeys::D), bLeft = PC->IsInputKeyDown(EKeys::Left) || PC->IsInputKeyDown(EKeys::A);
+	if (PC->WasInputKeyJustPressed(EKeys::Right) || PC->WasInputKeyJustPressed(EKeys::D)) { LastSide = 1; }
+	if (PC->WasInputKeyJustPressed(EKeys::Left) || PC->WasInputKeyJustPressed(EKeys::A)) { LastSide = -1; }
+	const float Side = bRight && bLeft ? LastSide : bRight ? 1 : bLeft ? -1 : 0; // 両方押していたら、後から押したほう
 	if (PC->WasInputKeyJustPressed(EKeys::RightMouseButton)) { bStick = true; StickFrom = Mouse.X; }
 	if (!PC->IsInputKeyDown(EKeys::RightMouseButton)) { bStick = false; }
-	if (bStick && Push == 0)
+	if (Side != 0)
 	{
+		if (Side * Cruise < 0) { HoldTime = 1.2f; } // 動いている間に逆を押したら、初めから一番速く折り返す
+		else if (Cruise == 0) { HoldTime = 0; }
+		HoldTime += Real; Coast = 0;
+		Cruise = Side * FMath::Lerp(0.5f, 1.f, FMath::SmoothStep(0.f, 1.2f, HoldTime));
+	}
+	else if (bStick)
+	{
+		// 右ボタンを押したまま左右に動かすと、押した所から離れるほど速く回る。動かさなければ止まる
 		int32 W = 0, H = 0; PC->GetViewportSize(W, H);
 		const double Off = (Mouse.X - StickFrom) / FMath::Max(1, W);
-		Push = FMath::Sign(Off) * FMath::Clamp((FMath::Abs(Off) - 0.01) / 0.14, 0.0, 1.0);
+		Cruise = FMath::Sign(Off) * FMath::Clamp((FMath::Abs(Off) - 0.01) / 0.14, 0.0, 1.0);
+		HoldTime = Coast = 0;
 	}
-	return Push;
+	else
+	{
+		Coast += Real;
+		if (Coast >= Tuning.Glide) { Cruise = 0; }
+		return Cruise * (1 - FMath::SmoothStep(Tuning.Glide * 0.5f, Tuning.Glide, Coast)); // 後ろ半分で、ゆっくり止まる
+	}
+	return Cruise;
 }
 
 /** 街を囲む角の丸い四角の上の点。ビルの外側だけを通る。Zoom は 0=一番近くて低い、1=一番遠くて高い */
@@ -1500,7 +1513,7 @@ static FRotator RingLook(const FVector& P) { return (FVector(0, 0, 4500) - P).Ro
 
 void ASmashPawn::StartRing()
 {
-	RingZoom = TRingZoom = 0.5f; RingSpeed = RingPush = 0; LookOff = FRotator::ZeroRotator; RingAngle = 60;
+	RingZoom = TRingZoom = 0.5f; RingSpeed = RingPush = 0; Cruise = 0; LookOff = FRotator::ZeroRotator; RingAngle = 60;
 	if (Star)
 	{
 		// 目玉の建物の手前（FLayout が低くしてある側）に立ち、画面の真ん中より少し左に入れる。日の当たる側でもある
@@ -1524,7 +1537,7 @@ void ASmashPawn::TickRing(float Push, float Real)
 	// 画面が一瞬止まっても、その分を一気に進めない
 	const float Dt = FMath::Min(Real, 0.05f);
 	const float Want = -Push * 360 / FMath::Max(10.f, Tuning.LapTime); // 街を向いて右へ動くと、角度は減る
-	RingSpeed += (Want - RingSpeed) * (1 - FMath::Exp(-5 * Dt));
+	RingSpeed += (Want - RingSpeed) * (1 - FMath::Exp((Want * RingSpeed < 0 ? -8 : -5) * Dt)); // 折り返しは素早く
 	if (Push == 0 && FMath::Abs(RingSpeed) < 0.02f) { RingSpeed = 0; }
 	const double Turn = RingSpeed * Dt;
 	RingAngle = FRotator::NormalizeAxis(RingAngle + Turn);
@@ -1793,7 +1806,7 @@ void ASmashPawn::StartReplay()
 	Replay.BestView(Towers, TViewAt, TViewDist, TViewYaw, TViewPitch);
 	if (FParse::Param(FCommandLine::Get(), TEXT("SameView"))) { TViewYaw = LastCamRot.Yaw; TViewPitch = LastCamRot.Pitch; TViewAt = LastCamPos + LastCamRot.Vector() * TViewDist; } // 確認用：遊んでいたときと同じ視点で流す
 	ViewAt = TViewAt; ViewDist = TViewDist; ViewYaw = TViewYaw; ViewPitch = TViewPitch;
-	bPressed = bBar = false;
+	bPressed = bBar = bStick = false; Cruise = 0; RingSpeed = 0; // 見終わって戻ったら、止まったところから
 	Board.Conceal(true);
 	if (Banner) { Banner->SetVisibility(EVisibility::Collapsed); }
 	if (Hint) { Hint->SetText(FText::FromString(TEXT("ドラッグ：回る　　スクロール：寄る・引く　　右クリック：そこを真ん中にする　　Esc：戻る"))); }
