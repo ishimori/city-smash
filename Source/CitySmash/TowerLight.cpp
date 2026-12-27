@@ -16,6 +16,7 @@ namespace City
 		const int32 i = FMath::FloorToInt32((X - MinX) / Cell), j = FMath::FloorToInt32((Y - MinY) / Cell);
 		return i < 0 || j < 0 || i >= Nx || j >= Ny ? INDEX_NONE : j * Nx + i;
 	}
+	void Raise(double X, double Y, double Top) { const int32 k = Index(X, Y); if (k != INDEX_NONE) { Pile[k] = FMath::Max(Pile[k], (float)(Top - Ground(Y))); } }
 	double Rubble(double X, double Y) { const int32 k = Index(X, Y); return k == INDEX_NONE ? 0 : Pile[k]; }
 
 	void Land(FVector& P, double Volume)
@@ -42,7 +43,7 @@ namespace City
 namespace
 {
 	constexpr double Bay = 500, StoreyH = 350;
-	constexpr int32 Standing = -1, Loose = -2;
+	constexpr int32 Standing = -1, Loose = -2, Molten = -3;
 }
 
 TArray<ATower*> ATower::All;
@@ -335,7 +336,108 @@ void ATower::StepLight(double Dt)
 		}
 	}
 
+	if (bMelt && !bMeltDone) { bMoving = true; StepMelt(); }
+
 	TArray<FTransform> Out; Out.SetNumUninitialized(Pose.Num());
 	for (int32 b = 0; b < Pose.Num(); ++b) { Out[b] = FTransform(Pose[b]); }
 	Comp->SetRestState(MoveTemp(Out));
+}
+
+namespace
+{
+	constexpr float HeatTime = 0.9f, SagFrom = 0.45f, SagTime = 3.6f, CoolFrom = 2.6f, CoolTime = 6.5f; // 焼ける、沈み始める、沈みきる、冷え始める、冷めきる（秒）
+	float Ease(float X) { X = FMath::Clamp(X, 0.f, 1.f); return X * X * (3 - 2 * X); }
+}
+
+bool ATower::Melt(float Delay)
+{
+	if (bMelt || StandingRatio() < 0.15f) { return false; }
+	GoLight();
+	if (!bLight) { return false; }
+	const FVector Base = GetActorLocation();
+	bMelt = bTouched = bMoving = true;
+	MeltAge = -Delay;
+	MeltTop = FMath::Max(700.0, StandTop() - Base.Z);
+	const float A = FMath::FRand() * 6.28f, B = FMath::FRand() * 6.28f, C = FMath::FRand() * 6.28f;
+	for (int32 e = 0; e < Elements.Num(); ++e)
+	{
+		const FElement& E = Elements[e];
+		if (InChunk[e] != Standing || E.Kind == EKind::Foundation) { continue; }
+		InChunk[e] = Molten;
+		const FVector2D H = Type->HalfAt(E.Center.Z);
+		for (int32 s : E.Shards)
+		{
+			const FVector3f P = Pose[s].GetTranslation();
+			const float Q = FMath::Atan2(P.Y, P.X), In = FMath::Max(FMath::Abs(P.X) / H.X, FMath::Abs(P.Y) / H.Y);
+			// 向きごとに、垂れる長さと広がる遠さを変える
+			const float N = 0.5f + 0.28f * FMath::Sin(3 * Q + A) + 0.22f * FMath::Sin(11 * Q + B), W = 0.5f + 0.3f * FMath::Sin(2 * Q + C) + 0.2f * FMath::Sin(7 * Q + A);
+			Melts.Add({ e, s, Pose[s], FMath::Clamp((In - 0.75f) / 0.2f, 0.f, 1.f), 400 + N * N * 5500, 0.55f + 0.6f * W, FMath::FRandRange(-1.f, 1.f) });
+		}
+	}
+	return true;
+}
+
+/** 熱さを素材へ伝える。形が固まった後も、冷めきるまで続ける */
+void ATower::HeatUp(float Dt)
+{
+	if (MeltAge > CoolFrom + CoolTime + 0.5f) { return; }
+	MeltAge += Dt;
+	const float T = FMath::Max(0.f, MeltAge), Cool = FMath::Clamp((T - CoolFrom) / CoolTime, 0.f, 1.f);
+	Comp->SetCustomPrimitiveDataFloat(0, Ease(T / 0.35f) * FMath::Square(1 - Cool));
+	Comp->SetCustomPrimitiveDataFloat(1, GetActorLocation().Z + FMath::Lerp(MeltTop + 800, -1500.f, FMath::Min(1.f, T / HeatTime)));
+	Comp->SetCustomPrimitiveDataFloat(2, Ease((T - HeatTime) / 1.5f) * 0.92f);
+}
+
+/** ろうそくのように：溶けた上側（Front より上）は薄くつぶれて横へふくらみ、縁は壁を伝って垂れる。Front が地面まで下りると溜まりになる */
+void ATower::StepMelt()
+{
+	const FVector Base = GetActorLocation();
+	const float M = Ease((MeltAge - SagFrom) / SagTime), Pool = Ease((M - 0.6f) / 0.4f);
+	const float Level = MeltTop * (1 - M), Slump = FMath::Min(1.f, M * 5);
+	const FVector2D Foot = Type->HalfAt(0);
+	bMeltDone = M >= 1;
+	for (const FMelt& K : Melts)
+	{
+		FVector3f P = K.Rest.GetTranslation(), S(1);
+		// 角と縁が先にだれて、てっぺんが丸くなる
+		const FVector2D Here = Type->HalfAt(P.Z);
+		const float Corner = FMath::Square(P.X / Here.X) + FMath::Square(P.Y / Here.Y), Wave = FMath::Sin(P.X * 0.0031f + MeltTop) * FMath::Sin(P.Y * 0.0037f + Base.X);
+		const float Front = FMath::Max(0.f, Level - (Corner * 900 + Wave * 450) * Slump), Above = FMath::Max(1.f, MeltTop - Front), Cap = Above * FMath::Lerp(0.20f, 0.085f, Pool);
+		const float Soft = Ease((P.Z - Front) / 900 + 0.5f); // 溶けた所との境目はなめらかにつなぐ
+		if (Soft > 0)
+		{
+			const float Up = FMath::Clamp((P.Z - Front) / Above, 0.f, 1.2f);
+			const float Drop = FMath::Min3(K.Drip * Ease(Above / 3500), Front, Above * 1.1f) * K.Edge;
+			const float R = FMath::Max(FMath::Abs(P.X) / Foot.X, FMath::Abs(P.Y) / Foot.Y);
+			// 溜まりは真ん中が高く、縁へ行くほど薄い
+			float Z = FMath::Lerp(Front - Drop, Front + Cap, Up) + K.Bump * 45 * M;
+			Z = FMath::Lerp(Z, Z * (1 - 0.75f * FMath::Min(1.f, R * R)), Pool);
+			const float Wide = 1 + Soft * (0.10f * FMath::Min(1.f, Above / 2500) + 0.05f * K.Edge * FMath::Min(1.f, Above / 1500) + Pool * K.Reach);
+			P.X *= Wide; P.Y *= Wide;
+			P.Z = FMath::Lerp(P.Z, Z, Soft);
+			const float Squash = FMath::Clamp((Cap + Drop) / Above, 0.09f, 1.f);
+			// 床と柱は中へ引っ込め、とろけた壁で包む
+			if (Elements[K.e].Kind == EKind::Slab || Elements[K.e].Kind == EKind::Column) { const float In = 1 - 0.16f * Soft * (1 - Pool); P.X *= In; P.Y *= In; }
+			S = FVector3f(Wide * 1.06f, Wide * 1.06f, FMath::Lerp(1.f, Squash, Soft));
+			P.Z = FMath::Max(P.Z, (float)(City::Ground(Base.Y + P.Y) - Base.Z) + 25 + 15 * K.Bump);
+		}
+		if (Elements[K.e].Kind == EKind::Roof) { P.Z -= FMath::Min(P.Z, 700 * Slump); S.X *= 1 - 0.6f * Slump; S.Y *= 1 - 0.6f * Slump; } // 屋上の物は、先に溶けて埋もれる
+		Pose[K.s] = FTransform3f(K.Rest.GetRotation(), P, S);
+		FElement& E = Elements[K.e];
+		if (E.bStanding && P.Z < K.Rest.GetTranslation().Z * 0.6f - 50)
+		{
+			E.bStanding = false; E.bReleased = true;
+			Pose[E.Bone].SetTranslation(FVector3f(0, 0, -1e6f));
+		}
+		if (K.Edge > 0.5f && Soft > 0.5f && FMath::FRand() < 0.0016f) { SteamAt.Add(Base + FVector(P)); }
+	}
+	if (!bMeltDone) { return; }
+	for (const FMelt& K : Melts)
+	{
+		FElement& E = Elements[K.e]; E.bStanding = false; E.bReleased = true;
+		Pose[E.Bone].SetTranslation(FVector3f(0, 0, -1e6f));
+		const FVector P = Base + FVector(Pose[K.s].GetTranslation());
+		City::Raise(P.X, P.Y, P.Z);
+	}
+	UE_LOGF(LogTemp, Display, "SMASH molten at=(%.0f,%.0f)", Base.X, Base.Y);
 }

@@ -640,6 +640,12 @@ void ASmashPawn::UpdateOrbits(float Dt)
 			const double Far = FVector::DistXY(Base, O.Target);
 			if (Far > O.Ring) { continue; }
 			O.Ahead.RemoveAtSwap(k);
+			// 柱のそばは、砕けずに溶ける。柱から遠いほど遅れて始まる
+			if (Far < Tuning.MeltWide && !X->IsBusy() && X->Melt(Far / Tuning.MeltWide * 0.5f))
+			{
+				if (!O.bMelting) { O.bMelting = true; Sound->Play(ESmash::Melt, Tuning.Volume); }
+				X->bShot = true; continue;
+			}
 			if (!X->IsBusy()) { X->GoLight(); }
 			X->bShot = true;
 			X->Thaw(FBox::BuildAABB(Base, FVector(3000, 3000, 20000)));
@@ -878,6 +884,13 @@ void ASmashPawn::UpdateDust(float Dt)
 {
 	for (ATower* X : Towers)
 	{
+		for (const FVector& P : X->SteamAt)
+		{
+			const FVector Out = (P - X->GetActorLocation()).GetSafeNormal2D();
+			if (FMath::FRand() < 0.45f) { Dust.Add(P + Out * 200, Out * 200 + FVector(0, 0, FMath::FRandRange(500.f, 1100.f)), 450, FMath::FRandRange(900.f, 1500.f), 3.5f, 0.45f * Tuning.Dust, 1.25f); }
+			else { Dust.Spark(P + Out * 100, Out * FMath::FRandRange(200.f, 900.f) + FVector(0, 0, FMath::FRandRange(300.f, 1500.f)), 1.1f); }
+		}
+		X->SteamAt.Reset();
 		const int32 N = X->DustAt.Num();
 		if (N == 0) { continue; }
 		const FVector Base = X->GetActorLocation();

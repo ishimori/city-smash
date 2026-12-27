@@ -211,6 +211,7 @@ void FTuning::Load()
 	Get(TEXT("ClusterWide"), ClusterWide);
 	Get(TEXT("ClusterSize"), ClusterSize);
 	Get(TEXT("OrbitWide"), OrbitWide);
+	Get(TEXT("MeltWide"), MeltWide);
 	Get(TEXT("MovingMax"), MovingMax);
 }
 
@@ -633,7 +634,7 @@ bool ATower::InReach(const FVector& Center) const { return Comp->Bounds.GetBox()
 
 void ATower::Blast(const FVector& Center, const FVector& Dir, float PushScale, float Size, float Length)
 {
-	if (Length <= 0 && !InReach(Center)) { return; }
+	if (bMelt || (Length <= 0 && !InReach(Center))) { return; }
 	ReadState();
 	const TArray<FTransform3f>& CS = Poses();
 	FRandomStream Rng(FMath::Rand());
@@ -911,7 +912,7 @@ void ATower::RememberPositions()
 
 bool ATower::PressOn(ATower& Other, float Dt)
 {
-	if (Other.bFallen || Other.bShoved || Other.StandingRatio() < 0.35f || Dt <= 0 || LastPos.Num() != Elements.Num()) { return false; }
+	if (Other.bFallen || Other.bShoved || Other.bMelt || Other.StandingRatio() < 0.35f || Dt <= 0 || LastPos.Num() != Elements.Num()) { return false; }
 	const UTowerType& O = *Other.Type;
 	const FVector OBase = Other.GetActorLocation(), Base = GetActorLocation();
 	const FBox Box = FBox(OBase - FVector(O.BaysX * Bay / 2, O.BaysY * Bay / 2, 0), OBase + FVector(O.BaysX * Bay / 2, O.BaysY * Bay / 2, Other.Height())).ExpandBy(FVector(170, 170, 0));
@@ -975,6 +976,7 @@ void ATower::Tick(float Dt)
 	// 破片などがぶつかって部材が外れたビルは、柱の計算を始める
 	WakeTimer += Dt;
 	Age += Dt; SettleTimer += Dt;
+	if (bMelt) { HeatUp(Dt); }
 	if (bLight) { StepLight(Dt); }
 	else if (bTouched && SettleTimer > (Frozen->Moving.load() > 1500 ? 0.12f : 0.25f) && !FParse::Param(FCommandLine::Get(), TEXT("NoSettle"))) { SettleTimer = 0; Settle(); }
 	if (!bTouched && WakeTimer > 0.1f) { WakeTimer = 0; ReadState(); bTouched = NumReleased() > 0; if (bTouched) { Reveal(); } }
@@ -984,7 +986,8 @@ void ATower::Tick(float Dt)
 	}
 	SolveTimer += Dt;
 	if (bTouched && SolveTimer > 0.05f) {
-		Solve(SolveTimer); SnapFalling(); SolveTimer = 0;
+		if (!bMelt) { Solve(SolveTimer); SnapFalling(); } // 溶けるビルは柱で支えない
+		SolveTimer = 0;
 		double Sum = 0;
 		for (const FElement& E : Elements) { if (!E.bStanding && E.Kind != EKind::Foundation) { Sum += E.Mass; } }
 		LostKg = FMath::Max(LostKg, Sum);

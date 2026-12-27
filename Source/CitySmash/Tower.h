@@ -11,7 +11,7 @@ struct FTuning
 	int32 Floors = 22;
 	float BlastRadius = 700, ColumnCapacity = 1.3f, FailSpeed = 3, ElementStrength = 1.5e5f, ShardStrength = 6e4f;
 	float BlastSpeed = 1400, MinImpactSpeed = 15, MissileSpeed = 14000, Gravity = 2.5f, CrackSpread = 0.95f, SnapAngle = 24;
-	float HeliSpeed = 5000, HeliClimb = 3000, AimSpeed = 2.3f, SlowRate = 0.2f, Shake = 0, CameraFollow = 0, EscapeSpeed = 1200, SecondBlast = 1, Dust = 1, Volume = 0.8f, AutoSlow = 3, ChainResist = 5, Pierce = 0.6f, HeavyMax = 1, MovingMax = 2500, LaserSize = 1.6f, ClusterCount = 20, ClusterWide = 7500, ClusterSize = 0.8f, OrbitWide = 14000;
+	float HeliSpeed = 5000, HeliClimb = 3000, AimSpeed = 2.3f, SlowRate = 0.2f, Shake = 0, CameraFollow = 0, EscapeSpeed = 1200, SecondBlast = 1, Dust = 1, Volume = 0.8f, AutoSlow = 3, ChainResist = 5, Pierce = 0.6f, HeavyMax = 1, MovingMax = 2500, LaserSize = 1.6f, ClusterCount = 20, ClusterWide = 7500, ClusterSize = 0.8f, OrbitWide = 14000, MeltWide = 6500;
 	void Load();
 };
 
@@ -117,6 +117,10 @@ public:
 	/** 軽い崩れ方に切り替える（まだ倒れていないビルだけ） */
 	void GoLight();
 	bool IsLight() const { return bLight; }
+	/** Delay秒後から、上から焼けて溶け、沈んで、溜まりになって冷える。立っている部分が少なければ何もせず false */
+	bool Melt(float Delay);
+	/** 溶けている所（世界座標）。湯気と火の粉を出したら空にする */
+	TArray<FVector> SteamAt;
 	/** 本格的な計算で、いま崩れている最中か */
 	bool IsBusy() const { return !bLight && (bFallen || bShoved || bShot) && (Age - LastBreak < 5 || Frozen->Moving.load() > 150); }
 	int32 NumMoving() const { return bLight ? 0 : Frozen->Moving.load(); }
@@ -150,6 +154,11 @@ private:
 	struct FChunk { FVector Pos, Rest = FVector::ZeroVector, Vel = FVector::ZeroVector, W = FVector::ZeroVector, Hinge = FVector::ZeroVector; FQuat Rot = FQuat::Identity; bool bHinge = false, bRest = false; double Still = 0, Age = 0; };
 	struct FBit { FVector Vel = FVector::ZeroVector, Axis = FVector::UpVector; float Spin = 0, Life = 0; uint8 State = 0; FTransform3f From, To; }; // 0=ついている 1=飛ぶ 2=落ち着く 3=止まった
 	void StepLight(double Dt);
+	void StepMelt();
+	void HeatUp(float Dt);
+	struct FMelt { int32 e, s; FTransform3f Rest; float Edge, Drip, Reach, Bump; }; // Edge=外側の度合い Drip=垂れる長さ Reach=広がる遠さ
+	TArray<FMelt> Melts;
+	bool bMelt = false, bMeltDone = false; float MeltAge = 0, MeltTop = 0; // MeltTop=溶け始めの高さ
 	void LightBreak(const TArray<int32>& Release, const TArray<int32>& Upper);
 	void LightTopple(int32 Storey, const FVector2D& Edge, const FVector2D& Dir, bool bHinge);
 	void Free(int32 e, const FVector& Vel);

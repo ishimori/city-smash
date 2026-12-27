@@ -10,7 +10,7 @@ namespace
 	constexpr int32 Rate = 44100;
 	/** 種類ごとの音量と、同時に鳴らす数の上限。足し合わせて大きすぎる分は、最後の抑え（BeginPlay）が受け持つ */
 	struct FMix { float Gain; int32 Max; };
-	constexpr FMix Mix[(int32)ESmash::Num] = { { 0.8f, 3 }, { 1.7f, 4 }, { 0.9f, 5 }, { 0.9f, 3 }, { 1.2f, 3 }, { 0.85f, 4 }, { 1.1f, 2 }, { 0.6f, 2 }, { 1.5f, 1 } };
+	constexpr FMix Mix[(int32)ESmash::Num] = { { 0.8f, 3 }, { 1.7f, 4 }, { 0.9f, 5 }, { 0.9f, 3 }, { 1.2f, 3 }, { 0.85f, 4 }, { 1.1f, 2 }, { 0.6f, 2 }, { 1.5f, 1 }, { 2.0f, 2 } };
 
 	/** 低い音だけを通す（2段） */
 	struct FLow
@@ -178,6 +178,35 @@ namespace
 		return S;
 	}
 
+	/** 溶ける音：ジュワーッと一気に立ち上がり、ぷつぷつ・ぼこぼこ言いながら細く長く消える */
+	TArray<float> MakeMelt(FRandomStream& R)
+	{
+		TArray<float> S = Silence(7.f);
+		FLow Dull, Sharp, Wave; const float Tune = R.FRandRange(0.9f, 1.1f);
+		for (int32 i = 0; i < S.Num(); ++i)
+		{
+			const float T = (float)i / Rate, X = Noise(R);
+			const float Loud = (1 - FMath::Exp(-T * 9)) * (0.85f * FMath::Exp(-T * 0.3f) + 0.4f * FMath::Exp(-T * 2.5f));
+			const float Hiss = Sharp.Run(X, (8500 - 900 * T) * Tune) - Dull.Run(X, (1500 - 130 * T) * Tune); // 低い所を抜いた、湯気の音
+			S[i] = Hiss * Loud * (0.75f + FMath::Clamp(Wave.Run(Noise(R), 14) * 12, -0.4f, 0.6f));
+		}
+		for (int32 k = 0; k < 170; ++k) { const float At = 0.15f + 6 * FMath::Square(R.FRand()); Grain(S, R, At, R.FRandRange(1800.f, 5200.f), R.FRandRange(0.1f, 0.4f) * FMath::Exp(-At * 0.3f), 160); }
+		// 泡：音程が上がって、ぽこっとはじける
+		for (int32 k = 0; k < 46; ++k)
+		{
+			const float At = 0.5f + 5.5f * R.FRand(), Hz = R.FRandRange(70.f, 190.f), Long = R.FRandRange(0.07f, 0.16f), Amp = R.FRandRange(0.12f, 0.34f) * FMath::Exp(-At * 0.22f);
+			double P = 0;
+			for (int32 i = 0; i < Long * Rate && At * Rate + i < S.Num(); ++i)
+			{
+				const float U = i / (Long * Rate);
+				P += Hz * (1 + 1.3f * U * U) / Rate;
+				S[(int32)(At * Rate) + i] += FMath::Sin(2 * PI * P) * FMath::Sin(PI * U) * Amp;
+			}
+		}
+		FadeOut(S, 2);
+		return S;
+	}
+
 	/** 降ってくる音：ぱぱぱっと分かれて、いくつもの笛がヒューーッと下がっていく */
 	TArray<float> MakeFall(FRandomStream& R)
 	{
@@ -238,7 +267,7 @@ void USmashSound::BeginPlay()
 	const double T0 = FPlatformTime::Seconds();
 	FRandomStream R(7);
 	using FMaker = TArray<float> (*)(FRandomStream&);
-	const FMaker Makers[] = { MakeLaunch, MakeBoom, MakeCrunch, MakeRumble, MakeThud, MakeGlass, MakeLaser, MakeFall, MakeOrbit };
+	const FMaker Makers[] = { MakeLaunch, MakeBoom, MakeCrunch, MakeRumble, MakeThud, MakeGlass, MakeLaser, MakeFall, MakeOrbit, MakeMelt };
 	for (int32 k = 0; k < (int32)ESmash::Num; ++k)
 	{
 		for (int32 n = 0; n < 3; ++n) { Pcm[k].Add(ToPcm(Makers[k](R))); }
@@ -297,14 +326,17 @@ void USmashSound::Play(ESmash Kind, float Volume, float Cut)
 	}
 }
 
+/** 溶ける音は、低くするとこもって「ジュワーッ」に聞こえないので、スロー中もほとんど下げない */
+static float Slowed(ESmash Kind, float Pitch) { return Kind == ESmash::Melt ? FMath::Max(Pitch, 0.88f) : Pitch; }
+
 void USmashSound::Update(float RealDt, float Pitch)
 {
 	CurrentPitch = Pitch;
 	for (int32 i = Playing.Num() - 1; i >= 0; --i)
 	{
 		FVoice& V = Voices[i];
-		V.Left -= RealDt * V.Jitter * Pitch;
+		V.Left -= RealDt * V.Jitter * Slowed(V.Kind, Pitch);
 		if (V.Left < -0.3f || !Playing[i]) { Drop(i); continue; }
-		Playing[i]->SetPitchMultiplier(V.Jitter * Pitch);
+		Playing[i]->SetPitchMultiplier(V.Jitter * Slowed(V.Kind, Pitch));
 	}
 }

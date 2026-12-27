@@ -53,7 +53,7 @@ private:
 	/** 撃った向きの先にある場所。空を狙ったときは、その方向の街の上 */
 	FVector Mark(const FVector& From, const FVector& Dir) const;
 	/** Beam[0〜2]=狙いを定める細い光、Beam[3〜5]=柱の芯・光・もや */
-	struct FOrbit { TWeakObjectPtr<AActor> Beam[6]; TWeakObjectPtr<class UMaterialInstanceDynamic> Paint[6]; FVector Target; float Age = 0, Ring = 0; bool bStruck = false; TArray<TWeakObjectPtr<ATower>> Ahead; };
+	struct FOrbit { TWeakObjectPtr<AActor> Beam[6]; TWeakObjectPtr<class UMaterialInstanceDynamic> Paint[6]; FVector Target; float Age = 0, Ring = 0; bool bStruck = false, bMelting = false; TArray<TWeakObjectPtr<ATower>> Ahead; };
 	TArray<FOrbit> Orbits;
 	UPROPERTY() TObjectPtr<class UMaterialInterface> PillarPaint;
 	/** 光の棒を1本。Aの側からBの側へ向けて、太さRadius、明るさPower */

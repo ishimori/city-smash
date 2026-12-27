@@ -73,10 +73,39 @@ return float4(lerp(wall, g, glass), glass * (1 - blind * 0.7));
     body = node(unreal.MaterialExpressionCustom, code=code, output_type=unreal.CustomMaterialOutputType.CMOT_FLOAT4, inputs=[pin(n) for n in ('UV', 'Col', 'Rnd')])
     link(uv, body, 'UV'); link(vc, body, 'Col'); link(vc, body, 'Rnd', 'A')
     rgb = node(unreal.MaterialExpressionComponentMask, r=True, g=True, b=True, a=False); link(body, rgb, '')
+    # 溶けるビル（ATower::Melt）。0=熱さ 1=熱が降りてきた高さ 2=焦げ。ふだんは全部0で、計算もしない
+    melt = '''
+if (Heat <= 0.001 && Char <= 0.001) return 0;
+float n = 0, amp = 0.6; float3 p = WP / float3(330, 330, 1000); p.z += Time * 0.55; // 模様が下へ流れる
+for (int o = 0; o < 3; ++o)
+{
+    float3 i = floor(p), f = frac(p); f = f * f * (3 - 2 * f);
+    float v[8];
+    for (int k = 0; k < 8; ++k) v[k] = frac(sin(dot(i + float3(k & 1, (k >> 1) & 1, k >> 2), float3(12.99, 78.23, 37.72))) * 43758.5453);
+    n += amp * lerp(lerp(lerp(v[0], v[1], f.x), lerp(v[2], v[3], f.x), f.y), lerp(lerp(v[4], v[5], f.x), lerp(v[6], v[7], f.x), f.y), f.z);
+    p *= 2.3; amp *= 0.45;
+}
+n = saturate((n - 0.27) * 1.7);
+float t = saturate(Heat * smoothstep(HeatZ - 700, HeatZ + 700, WP.z) * 1.45 - (1 - n) * 0.95); // 冷えるときは、すじを残して暗くなる
+float3 c = lerp(float3(0, 0, 0), float3(0.42, 0.018, 0.002), smoothstep(0, 0.35, t));
+c = lerp(c, float3(1.25, 0.17, 0.012), smoothstep(0.35, 0.75, t));
+c = lerp(c, float3(2.3, 0.85, 0.12), smoothstep(0.75, 1, t));
+c *= (0.62 + 0.38 * dot(N, normalize(float3(-0.5, -0.6, 0.62)))) * (0.55 + 0.9 * saturate(dot(Skin, 0.33) * 1.6)); // 面の向きと、窓や壁の模様を残して、形が分かるようにする
+return float4(c, saturate(max(Char, t * 3)));
+'''
+    def cpd(name, i): return node(unreal.MaterialExpressionScalarParameter, parameter_name=name, default_value=0.0, use_custom_primitive_data=True, primitive_data_index=i)
+    wp = node(unreal.MaterialExpressionWorldPosition); tm = node(unreal.MaterialExpressionTime)
+    hot = node(unreal.MaterialExpressionCustom, code=melt, output_type=unreal.CustomMaterialOutputType.CMOT_FLOAT4, inputs=[pin(n) for n in ('WP', 'Time', 'Heat', 'HeatZ', 'Char', 'N', 'Skin')])
+    for src, n in ((wp, 'WP'), (tm, 'Time'), (cpd('Heat', 0), 'Heat'), (cpd('HeatZ', 1), 'HeatZ'), (cpd('Char', 2), 'Char'), (node(unreal.MaterialExpressionVertexNormalWS), 'N'), (rgb, 'Skin')): link(src, hot, n)
+    glow = node(unreal.MaterialExpressionComponentMask, r=True, g=True, b=True, a=False); link(hot, glow, '')
+    burnt = node(unreal.MaterialExpressionComponentMask, r=False, g=False, b=False, a=True); link(hot, burnt, '')
+    slag = node(unreal.MaterialExpressionConstant3Vector, constant=unreal.LinearColor(0.035, 0.028, 0.025, 1))
+    skin = node(unreal.MaterialExpressionLinearInterpolate); link(rgb, skin, 'A'); link(slag, skin, 'B'); link(burnt, skin, 'Alpha')
     glass = node(unreal.MaterialExpressionComponentMask, r=False, g=False, b=False, a=True); link(body, glass, '')
     def mix(a, b):
         e = node(unreal.MaterialExpressionLinearInterpolate, const_a=a, const_b=b); link(glass, e, 'Alpha'); return e
-    assert L.connect_material_property(rgb, '', MP.MP_BASE_COLOR)
+    assert L.connect_material_property(skin, '', MP.MP_BASE_COLOR)
+    assert L.connect_material_property(glow, '', MP.MP_EMISSIVE_COLOR)
     assert L.connect_material_property(mix(0.9, 0.14), '', MP.MP_ROUGHNESS)
     assert L.connect_material_property(mix(0.3, 0.9), '', MP.MP_SPECULAR)
     L.recompile_material(m)
