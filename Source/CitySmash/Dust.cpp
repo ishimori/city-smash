@@ -15,18 +15,26 @@ void FDust::Begin(UWorld* World)
 	C->SetMaterial(0, LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/M_Dust.M_Dust")));
 	C->SetCollisionProfileName(TEXT("NoCollision"));
 	C->SetCastShadow(false);
-	C->SetNumCustomDataFloats(3);
+	C->SetNumCustomDataFloats(4);
 	C->RegisterComponent();
 	TArray<FTransform> Empty; Empty.Init(FTransform(FQuat::Identity, FVector::ZeroVector, FVector::ZeroVector), Max);
 	C->AddInstances(Empty, false, true);
 	Mesh = C;
 }
 
-void FDust::Add(const FVector& Pos, const FVector& Vel, float Size, float Grow, float Life, float Amount, float Bright)
+void FDust::Add(const FVector& Pos, const FVector& Vel, float Size, float Grow, float Life, float Amount, float Bright, float Hot)
+{
+	if (Puffs.Num() >= (Hot > 0 ? Max : Max - 120)) { return; }
+	FPuff P{ Pos, Vel, Size, Grow, Life * FMath::FRandRange(0.75f, 1.25f), Amount, Bright * FMath::FRandRange(0.88f, 1.08f), Hot };
+	P.Roll = FMath::FRandRange(-25.f, 25.f); P.Spin = FMath::FRandRange(-5.f, 5.f); P.Seed = FMath::FRandRange(0.f, 60.f);
+	Puffs.Add(P);
+}
+
+void FDust::Spark(const FVector& Pos, const FVector& Vel, float Life)
 {
 	if (Puffs.Num() >= Max) { return; }
-	FPuff P{ Pos, Vel, Size, Grow, Life * FMath::FRandRange(0.75f, 1.25f), Amount, Bright * FMath::FRandRange(0.88f, 1.08f) };
-	P.Roll = FMath::FRandRange(-25.f, 25.f); P.Spin = FMath::FRandRange(-5.f, 5.f); P.Seed = FMath::FRandRange(0.f, 60.f);
+	FPuff P{ Pos, Vel, 55, 0, Life * FMath::FRandRange(0.6f, 1.3f), 1, 1, 1 };
+	P.Seed = -1; P.bSpark = true;
 	Puffs.Add(P);
 }
 
@@ -39,8 +47,9 @@ void FDust::Tick(float Dt, const FVector& Eye, const FRotator& View)
 		FPuff& P = Puffs[i];
 		P.Age += Dt;
 		if (P.Age > P.Life) { Puffs.RemoveAtSwap(i); continue; }
-		P.Vel *= FMath::Exp(-1.1f * Dt);
-		P.Pos += (P.Vel + FVector(-60, -40, 45)) * Dt; // ゆるい風
+		P.Vel *= FMath::Exp((P.bSpark ? -0.6f : -1.1f) * Dt);
+		if (P.bSpark) { P.Vel.Z -= 2000 * Dt; P.Pos += P.Vel * Dt; }
+		else { P.Pos += (P.Vel + FVector(-60, -40, 45)) * Dt; } // ゆるい風
 		P.Roll += P.Spin * Dt;
 		P.Pos.Z = FMath::Max(P.Pos.Z, City::Surface(P.Pos.Y) + 200);
 		P.Far = FVector::Dist(P.Pos, Eye);
@@ -50,7 +59,7 @@ void FDust::Tick(float Dt, const FVector& Eye, const FRotator& View)
 	TArray<FTransform> T; T.Init(FTransform(FQuat::Identity, FVector::ZeroVector, FVector::ZeroVector), Max);
 	for (int32 i = 0; i < Max; ++i)
 	{
-		float Data[3] = { 0, 0, 1 };
+		float Data[4] = { 0, 0, 1, 0 };
 		if (Puffs.IsValidIndex(i))
 		{
 			const FPuff& P = Puffs[i];
@@ -59,11 +68,20 @@ void FDust::Tick(float Dt, const FVector& Eye, const FRotator& View)
 			const FVector X = FQuat(Look, FMath::DegreesToRadians(P.Roll)).RotateVector(Right);
 			T[i] = FTransform(FRotationMatrix::MakeFromZX(-Look, X).ToQuat(), P.Pos, FVector(Size / 100));
 			const float K = P.Age / P.Life;
+			if (P.bSpark)
+			{
+				// 飛ぶ向きへ細長く引き伸ばす
+				const FVector Along = P.Vel.GetSafeNormal(), To = (Eye - P.Pos).GetSafeNormal();
+				T[i] = FTransform(FRotationMatrix::MakeFromXZ(Along, To).ToQuat(), P.Pos, FVector(0.8 + P.Vel.Size() / 700, 0.45, 1));
+				Data[0] = 1 - K * K; Data[1] = -1; Data[3] = 1;
+				C->SetCustomData(i, MakeArrayView(Data, 4), false);
+				continue;
+			}
 			// 目の前の煙は薄くして、画面をふさがないようにする
-			Data[0] = P.Amount * FMath::Min(1.f, P.Age / 0.25f) * FMath::Square(1 - K) * FMath::Clamp((P.Far - 1500) / 3500, 0.f, 1.f);
-			Data[1] = P.Seed; Data[2] = P.Bright;
+			Data[0] = P.Amount * FMath::Min(1.f, P.Age / (P.Hot > 0 ? 0.04f : 0.25f)) * FMath::Square(1 - K) * FMath::Clamp((P.Far - 1500) / 3500, 0.f, 1.f);
+			Data[1] = P.Seed; Data[2] = P.Bright; Data[3] = P.Hot > 0 ? FMath::Clamp(1 - P.Age / P.Hot, 0.f, 1.f) : 0;
 		}
-		C->SetCustomData(i, MakeArrayView(Data, 3), false);
+		C->SetCustomData(i, MakeArrayView(Data, 4), false);
 	}
 	C->BatchUpdateInstancesTransforms(0, T, true, true, true);
 }

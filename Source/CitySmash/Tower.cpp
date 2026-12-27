@@ -22,6 +22,7 @@
 namespace
 {
 	constexpr float Bay = 500, StoreyH = 350, SlabT = 35, ColW = 60;
+	constexpr float PanelBody = 0.45f; // 外壁の板のうち、重さとぶつかる形に数える割合（腰壁の分）
 
 	/** 凸多面体。面ごとに頂点列（外から見て反時計回り）を持つ */
 	struct FFace { TArray<FVector> V; FVector N; bool bCut = false; };
@@ -226,9 +227,12 @@ void UTowerType::MakeElements()
 			const bool bX = Side < 2; // 面の向き
 			const int32 Across = bX ? BaysX : BaysY, Edge = (Side % 2) ? Across : 0;
 			const float Along = (bX ? Oy : Ox) + (k + 0.5f) * Bay, Fixed = (bX ? Ox : Oy) + Edge * Bay;
-			const FVector C = bX ? FVector(Fixed, Along, Z0 + 70) : FVector(Along, Fixed, Z0 + 70);
-			const FVector H = bX ? FVector(12, (Bay - ColW) / 2 - 1, 70) : FVector((Bay - ColW) / 2 - 1, 12, 70);
+			// 腰壁と窓を1枚の板にする。窓の模様は素材が描く
+			const float Tall = (StoreyH - SlabT) / 2;
+			const FVector C = bX ? FVector(Fixed, Along, Z0 + Tall) : FVector(Along, Fixed, Z0 + Tall);
+			const FVector H = bX ? FVector(12, (Bay - ColW) / 2 - 1, Tall - 1) : FVector((Bay - ColW) / 2 - 1, 12, Tall - 1);
 			const int32 P = Add(EKind::Panel, S, C, H);
+			Elements[P].Mass *= PanelBody; // 窓は軽いので、柱にかかる重さは腰壁の分だけ数える
 			const int32 a = bX ? (Edge ? Across - 1 : 0) : k, b = bX ? k : (Edge ? Across - 1 : 0);
 			Link(P, Slab[FIntVector4(S - 1, a, b, 0)]);
 			Link(P, Col[FIntVector4(S, bX ? Edge : k, bX ? k : Edge, 0)]);
@@ -249,7 +253,7 @@ void UTowerType::MakeCollection(const FTuning& Tuning)
 	for (int32 e = 0; e < Elements.Num(); ++e)
 	{
 		FElement& E = Elements[e];
-		const int32 N = E.Kind == EKind::Slab ? 5 : E.Kind == EKind::Column ? 3 : E.Kind == EKind::Panel ? 2 : 1;
+		const int32 N = E.Kind == EKind::Slab ? 4 : E.Kind == EKind::Column ? 2 : E.Kind == EKind::Panel ? 2 : 1;
 		for (FSolid& P : Shatter(E.Half, N, Rng))
 		{
 			FVector C = FVector::ZeroVector; int32 Num = 0;
@@ -301,8 +305,22 @@ void UTowerType::MakeCollection(const FTuning& Tuning)
 		GC.VertexStart[s] = v; GC.FaceStart[s] = f;
 
 		const float Tint = Rng.FRandRange(-0.02f, 0.02f);
-		const FLinearColor Outer = E.Kind == EKind::Panel ? FLinearColor(Wall.R + Tint, Wall.G + Tint, Wall.B + Tint)
-			: E.Kind == EKind::Column ? FLinearColor(0.36f + Tint, 0.37f + Tint, 0.38f + Tint) : FLinearColor(0.24f + Tint, 0.25f + Tint, 0.26f + Tint);
+		FRandomStream Room(Sh.Element * 7919); // 同じ板のかけらは同じ窓の模様にする
+		const float Rnd = Room.FRand();
+		const bool bEdgeX = FMath::Abs(E.Center.X) + E.Half.X > Bay * BaysX / 2 - 1, bEdgeY = FMath::Abs(E.Center.Y) + E.Half.Y > Bay * BaysY / 2 - 1;
+		// 面の色：外に見える所は外壁の色、床は部屋ごとに違う色、天井と中の柱は白っぽく
+		auto Paint = [&](const FVector& N) -> FLinearColor
+		{
+			const FLinearColor Shade(Tint, Tint, Tint, 0);
+			if (E.Kind == EKind::Panel) { return Wall + Shade; }
+			if (E.Kind == EKind::Column) { return (bEdgeX || bEdgeY) ? Wall * 1.12f + Shade : FLinearColor(0.60f, 0.58f, 0.54f) + Shade; }
+			if (E.Kind == EKind::Foundation) { return FLinearColor(0.30f, 0.30f, 0.30f); }
+			if (N.Z < -0.5) { return FLinearColor(0.62f, 0.61f, 0.58f) + Shade; }
+			if (N.Z < 0.5) { return Wall * 1.12f + Shade; }
+			if (E.Storey == Floors - 1) { return FLinearColor(0.42f, 0.41f, 0.39f) + Shade; }
+			static const FLinearColor Floor[] = { FLinearColor(0.42f, 0.27f, 0.15f), FLinearColor(0.20f, 0.30f, 0.36f), FLinearColor(0.46f, 0.40f, 0.30f), FLinearColor(0.40f, 0.16f, 0.12f) };
+			return Floor[E.Storey % 4] + Shade;
+		};
 		FBox Bounds(ForceInit);
 		float R0 = 1e9f, R1 = 0;
 		for (const FFace& Face : Sh.Poly)
@@ -310,12 +328,23 @@ void UTowerType::MakeCollection(const FTuning& Tuning)
 			const FVector3f N(Face.N);
 			const FVector3f T = FVector3f((Face.V[1] - Face.V[0]).GetSafeNormal());
 			const int32 First = v;
+			FLinearColor Color = Face.bCut ? FLinearColor(0.70f, 0.62f, 0.50f) : Paint(Face.N); // 断面は外壁より明るい生のコンクリート
+			Color.A = Rnd;
+			const FVector3f B = FVector3f::CrossProduct(N, T);
+			const bool bWindow = E.Kind == EKind::Panel && !Face.bCut && FMath::Abs(E.Half.X > E.Half.Y ? Face.N.Y : Face.N.X) > 0.5;
+			// 素材への合図：窓のある面は0〜1、ほかの面は4、断面は20からのメートル
+			auto PaintUV = [&](const FVector& P)
+			{
+				if (bWindow) { return FVector2f(((E.Half.X > E.Half.Y ? P.X / E.Half.X : P.Y / E.Half.Y) + 1) / 2, (P.Z / E.Half.Z + 1) / 2); }
+				if (Face.bCut) { return FVector2f(30 + (FVector3f(P) | T) / 100, 30 + (FVector3f(P) | B) / 100); }
+				return FVector2f(4, 4);
+			};
 			for (const FVector& P : Face.V)
 			{
 				const FVector L = P - Sh.Center;
-				GC.Vertex[v] = FVector3f(L); GC.Normal[v] = N; GC.TangentU[v] = T; GC.TangentV[v] = FVector3f::CrossProduct(N, T);
-				UV[v] = FVector2f(0, 0);
-				GC.Color[v] = Face.bCut ? FLinearColor(0.62f, 0.60f, 0.56f) : Outer;
+				GC.Vertex[v] = FVector3f(L); GC.Normal[v] = N; GC.TangentU[v] = T; GC.TangentV[v] = B;
+				UV[v] = PaintUV(P);
+				GC.Color[v] = Color;
 				GC.BoneMap[v] = Bone;
 				Bounds += L; R1 = FMath::Max(R1, (float)L.Size());
 				++v;
@@ -353,12 +382,20 @@ void UTowerType::MakeCollection(const FTuning& Tuning)
 	Collection->bMassAsDensity = true;
 	Collection->Mass = 2400;
 	Collection->EnableNanite = false;
+	Collection->bUseFullPrecisionUVs = true; // 断面の模様の座標が粗くならないように
 	Collection->bSupportRayTracing = false;
 	FGeometryCollectionCollisionTypeData& Shape = Collection->GetDefaultSizeSpecificData().CollisionShapes[0];
 	Shape.CollisionType = ECollisionTypeEnum::Chaos_Volumetric;
 	Shape.ImplicitType = EImplicitTypeEnum::Chaos_Implicit_Convex;
 	Shape.CollisionMarginFraction = 0.01f;
 
+	// 外壁の板は窓まで1枚なので、ぶつかる形だけ腰壁ほどに縮めておく（そのままだと接触が増えて重い）
+	const TArray<FVector3f> Look(&GC.Vertex[0], NumV);
+	for (int32 s = 0; s < Shards.Num(); ++s)
+	{
+		if (Elements[Shards[s].Element].Kind != EKind::Panel) { continue; }
+		for (int32 k = 0; k < GC.VertexCount[s]; ++k) { GC.Vertex[GC.VertexStart[s] + k].Z *= PanelBody; }
+	}
 	Collection->UpdateConvexGeometry();
 	Collection->InvalidateCollection();
 	FSharedSimulationParameters Params;
@@ -367,6 +404,7 @@ void UTowerType::MakeCollection(const FTuning& Tuning)
 	Chaos::FErrorReporter Errors;
 	BuildSimulationData(Errors, GC, Params);
 	Collection->CacheMaterialDensity();
+	for (int32 k = 0; k < NumV; ++k) { GC.Vertex[k] = Look[k]; } // 描く形は元の大きさに戻す
 #if WITH_EDITOR
 	Collection->RebuildRenderData();
 #endif

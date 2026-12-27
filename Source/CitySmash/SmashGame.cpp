@@ -4,6 +4,7 @@
 #include "AudioDevice.h"
 #include "Camera/CameraComponent.h"
 #include "Components/DirectionalLightComponent.h"
+#include "Components/PointLightComponent.h"
 #include "Components/SkyAtmosphereComponent.h"
 #include "Components/SkyLightComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -55,9 +56,11 @@ void ASmashGameMode::StartPlay()
 	UWorld* W = GetWorld();
 	ADirectionalLight* Sun = W->SpawnActor<ADirectionalLight>(FVector(0, 0, 20000), FRotator(-40, -135, 0));
 	Sun->SetMobility(EComponentMobility::Movable);
+	Sun->SetActorRotation(FRotator(-38, -155, 0)); // 生成時の指定には標準の傾き（-46度）が足されて真上からの光になるので、後から決める
 	if (UDirectionalLightComponent* L = Cast<UDirectionalLightComponent>(Sun->GetLightComponent()))
 	{
 		L->SetIntensity(6);
+		L->SetLightColor(FLinearColor(1, 0.91f, 0.78f)); // 午後のあたたかい日ざし
 		L->SetAtmosphereSunLight(true);
 		L->SetDynamicShadowDistanceMovableLight(40000);
 	}
@@ -71,8 +74,8 @@ void ASmashGameMode::StartPlay()
 	ASkyLight* Fill = W->SpawnActor<ASkyLight>();
 	Fill->GetLightComponent()->SetMobility(EComponentMobility::Movable);
 	Fill->GetLightComponent()->bRealTimeCapture = true;
-	Fill->GetLightComponent()->SetIntensity(0.9f);
-	Fill->GetLightComponent()->SetLightColor(FLinearColor(1.0f, 0.82f, 0.62f));
+	Fill->GetLightComponent()->SetIntensity(1.6f);
+	Fill->GetLightComponent()->SetLightColor(FLinearColor(1.0f, 0.9f, 0.78f));
 	Fill->GetLightComponent()->MarkRenderStateDirty();
 }
 
@@ -91,6 +94,13 @@ ASmashPawn::ASmashPawn()
 	Camera->PostProcessSettings.AutoExposureBias = 0;
 	Camera->PostProcessSettings.bOverride_MotionBlurAmount = true; // 動きのぼかしは酔いやすいので切る
 	Camera->PostProcessSettings.MotionBlurAmount = 0;
+	FPostProcessSettings& Look = Camera->PostProcessSettings;
+	Look.bOverride_BloomIntensity = true; Look.BloomIntensity = 0.5f; // 炎と火花がにじむ
+	Look.bOverride_AmbientOcclusionIntensity = true; Look.AmbientOcclusionIntensity = 0.8f; // すき間や床下を暗くする
+	Look.bOverride_AmbientOcclusionRadius = true; Look.AmbientOcclusionRadius = 250;
+	Look.bOverride_AmbientOcclusionFadeDistance = true; Look.AmbientOcclusionFadeDistance = 30000;
+	Look.bOverride_AmbientOcclusionFadeRadius = true; Look.AmbientOcclusionFadeRadius = 10000;
+	Look.bOverride_ColorSaturation = true; Look.ColorSaturation = FVector4(1.12, 1.12, 1.12, 1);
 }
 
 AActor* ASmashPawn::SpawnShape(const TCHAR* Mesh, const FVector& Pos, const FVector& Scale, const FLinearColor& Color, bool bCollide)
@@ -264,10 +274,10 @@ void ASmashPawn::MakeTypes()
 		T->Make(Tuning, Floors, X, Y, Wall);
 		Types.Add(T);
 	};
-	Add(Tuning.Floors, 4, 4, FLinearColor(0.50f, 0.53f, 0.56f)); // 標準
-	Add(30, 3, 3, FLinearColor(0.44f, 0.52f, 0.60f));            // 細くて高い
-	Add(12, 5, 4, FLinearColor(0.60f, 0.50f, 0.42f));            // 低くて広い
-	Add(16, 3, 4, FLinearColor(0.58f, 0.57f, 0.50f));            // 中くらい
+	Add(Tuning.Floors, 4, 4, FLinearColor(0.50f, 0.37f, 0.23f)); // 標準：石灰岩の色
+	Add(30, 3, 3, FLinearColor(0.20f, 0.29f, 0.38f));            // 細くて高い：青みの灰色
+	Add(12, 5, 4, FLinearColor(0.38f, 0.11f, 0.06f));            // 低くて広い：赤れんが
+	Add(16, 3, 4, FLinearColor(0.60f, 0.52f, 0.38f));            // 中くらい：クリーム色
 	UE_LOGF(LogTemp, Display, "SMASH types %.2fs", FPlatformTime::Seconds() - T0);
 }
 
@@ -394,8 +404,8 @@ void ASmashPawn::UpdateMissiles(float Dt)
 		FFlash& F = Flashes[i];
 		F.Age += Dt;
 		if (!F.Actor.IsValid()) { Flashes.RemoveAt(i); continue; }
-		if (F.Age > 0.22f) { F.Actor->Destroy(); Flashes.RemoveAt(i); continue; }
-		F.Actor->SetActorScale3D(FVector(FMath::Sin(F.Age / 0.22f * PI) * Tuning.BlastRadius / 110));
+		if (F.Age > 0.45f) { F.Actor->Destroy(); Flashes.RemoveAt(i); continue; }
+		if (UPointLightComponent* L = F.Actor->FindComponentByClass<UPointLightComponent>()) { L->SetIntensity(F.Peak * FMath::Square(1 - F.Age / 0.45f)); }
 	}
 }
 
@@ -628,8 +638,25 @@ void ASmashPawn::SetMode(EMode NewMode)
 
 void ASmashPawn::Explode(const FVector& P)
 {
-	Flashes.Add({ SpawnShape(TEXT("/Engine/BasicShapes/Sphere.Sphere"), P, FVector(1), FLinearColor(1, 0.55f, 0.1f), false) });
-	for (int32 i = 0; i < 12 && Tuning.Dust > 0; ++i)
+	// まわりの壁を照らす光
+	AActor* Lamp = GetWorld()->SpawnActor<AActor>();
+	UPointLightComponent* L = NewObject<UPointLightComponent>(Lamp);
+	Lamp->SetRootComponent(L);
+	L->SetMobility(EComponentMobility::Movable);
+	L->bUseInverseSquaredFalloff = false;
+	L->LightFalloffExponent = 3;
+	L->SetIntensity(20); L->SetAttenuationRadius(4500); L->SetLightColor(FLinearColor(1, 0.5f, 0.18f)); L->SetCastShadows(false);
+	L->RegisterComponent();
+	Lamp->SetActorLocation(P + (GetActorLocation() - P).GetSafeNormal() * 700);
+	Flashes.Add({ Lamp, 0, 20 });
+	const float Big = Tuning.BlastRadius / 1000;
+	for (int32 i = 0; i < 14; ++i) // 炎の玉。冷えると黒っぽい煙になる
+	{
+		const FVector V = FMath::VRand();
+		Dust.Add(P + V * 250 * Big, V * FMath::FRandRange(500.f, 1700.f) * Big + FVector(0, 0, 350), 700 * Big, FMath::FRandRange(900.f, 1600.f) * Big, 2.6f, 1, 0.33f, FMath::FRandRange(0.5f, 1.0f));
+	}
+	for (int32 i = 0; i < 26; ++i) { Dust.Spark(P, (FMath::VRand() + FVector(0, 0, 0.35)) * FMath::FRandRange(1800.f, 5200.f), 0.9f); }
+	for (int32 i = 0; i < 8 && Tuning.Dust > 0; ++i)
 	{
 		const FVector V = FMath::VRand();
 		Dust.Add(P + V * 300, V * FMath::FRandRange(700.f, 1900.f) + FVector(0, 0, 250), 600, FMath::FRandRange(900.f, 1700.f), 4.5f, 0.85f * Tuning.Dust, 0.6f); // 爆発の煙は少し暗い

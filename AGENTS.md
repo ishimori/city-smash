@@ -16,6 +16,8 @@
 |---------|------|
 | `./遊ぶ.command` | ゲームの起動（ダブルクリックでも可、約10秒） |
 | `Tools/build.sh` | C++を直したあとのビルド（約8秒） |
+| `Tools/perf.sh` | 重さと酔いが上限内かの確認（約35秒、単独で実行） |
+| `Tools/make_assets.sh` | 素材（窓・土煙・炎）を作るPythonを直したあとの作り直し（約10秒） |
 | `bash scripts/doc-check.sh` | 文書の整合性チェック（DOC-MAP孤児・リンク切れ・本書の大きさ） |
 | `bash scripts/dd-index-gen.sh` | DD索引の再生成 |
 | `bash scripts/dd-health.sh` | DDの滞留・閉じ忘れの点検 |

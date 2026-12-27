@@ -66,7 +66,7 @@ private:
 	TSharedPtr<class STextBlock> Hint, Reticle;
 	UPROPERTY() TArray<TObjectPtr<AActor>> Keep;
 	TArray<FMissile> Missiles;
-	struct FFlash { TWeakObjectPtr<AActor> Actor; float Age = 0; };
+	struct FFlash { TWeakObjectPtr<AActor> Actor; float Age = 0, Peak = 0; };
 	TArray<FFlash> Flashes;
 	struct FSecond { float Wait; TWeakObjectPtr<ATower> Target; FVector Pos, Dir; };
 	TArray<FSecond> Seconds; // 少し遅れて、下の階で起きる2回目の爆発
