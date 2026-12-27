@@ -146,7 +146,9 @@ void ASmashPawn::BeginPlay()
 		// 自動確認では、遊んだ人の記録を書き換えない（-ScoreFile= で別のファイルを使える）
 		FString File, Skip;
 		const TCHAR* Cmd = FCommandLine::Get();
-		if (!FParse::Value(Cmd, TEXT("-ScoreFile="), File) && !FParse::Value(Cmd, TEXT("-Keys="), Skip) && !FParse::Value(Cmd, TEXT("-Auto="), Skip) && !FParse::Value(Cmd, TEXT("-Shots="), Skip)) { File = FPaths::ProjectSavedDir() / TEXT("Score.txt"); }
+		if (!FParse::Value(Cmd, TEXT("-ScoreFile="), File) && !FParse::Value(Cmd, TEXT("-Keys="), Skip) && !FParse::Value(Cmd, TEXT("-Auto="), Skip) && !FParse::Value(Cmd, TEXT("-Shots="), Skip)) { File = TEXT("Score.txt"); }
+		if (!File.IsEmpty() && FPaths::IsRelative(File)) { File = FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / File); } // フォルダを書かなければ Saved の中
+		UE_LOGF(LogTemp, Display, "SMASH score file: %ls", *File);
 		Board.Begin(File, !FParse::Param(Cmd, TEXT("Free")));
 	}
 	ResetTower();
