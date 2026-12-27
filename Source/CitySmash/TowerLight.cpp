@@ -6,8 +6,8 @@
 
 namespace City
 {
-	constexpr double Cell = 250, MinX = -20000, MinY = -13000;
-	constexpr int32 Nx = 160, Ny = 104;
+	constexpr double Cell = 250, MinX = -Wide - 3500, MinY = Quay - 5000;
+	constexpr int32 Nx = (int32)(-2 * MinX / Cell), Ny = (int32)((Rows * RowGap + 13000) / Cell);
 	static TArray<float> Pile;
 
 	void ClearRubble() { Pile.Init(0, Nx * Ny); }
@@ -58,6 +58,7 @@ bool ATower::Crowded(int32 Spare) const
 void ATower::GoLight()
 {
 	if (bLight || bFallen) { return; }
+	Reveal();
 	ReadState();
 	Pose = Comp->GetComponentSpaceTransforms3f();
 	FGeometryDynamicCollection* DC = Comp->GetDynamicCollection();

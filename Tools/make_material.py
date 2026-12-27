@@ -9,6 +9,7 @@ def pin(name):
 if not unreal.EditorAssetLibrary.does_asset_exist(P):
     m = unreal.AssetToolsHelpers.get_asset_tools().create_asset('M_Building', '/Game', unreal.Material, unreal.MaterialFactoryNew())
     m.set_editor_property('used_with_geometry_collections', True)
+    m.set_editor_property('used_with_instanced_static_meshes', True)
     def node(cls, **props):
         e = L.create_material_expression(m, cls, 0, 0)
         for k, v in props.items(): e.set_editor_property(k, v)

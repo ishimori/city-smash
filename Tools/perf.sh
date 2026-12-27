@@ -1,11 +1,11 @@
 #!/bin/bash
 # 重さと酔いの確認（約35秒）。12発を自動で撃ち、doc/L1/requirements.md の上限と比べる。
-# 使い方: Tools/perf.sh [乱数の番号]   ほかのゲームや重い作業を止めて、単独で実行する
+# 使い方: Tools/perf.sh [乱数の番号] [ゲームに渡す引数…]   ほかのゲームや重い作業を止めて、単独で実行する
 cd "$(dirname "$0")/.." || exit 1
 OUT="$(mktemp -d)"
 shot() { printf "%s,CurX,%s;%s,CurY,%s;%s,LeftMouseButton,1;%s,LeftMouseButton,0;" "$1" "$2" "$1" "$3" "$(echo "$1+0.1"|bc)" "$(echo "$1+0.2"|bc)"; }
 K="$(shot 1.5 0.5 0.46)$(shot 2 0.5 0.46)$(shot 3 0.25 0.46)$(shot 3.4 0.25 0.46)$(shot 4.4 0.75 0.46)$(shot 4.8 0.75 0.46)$(shot 6 0.35 0.42)$(shot 6.4 0.35 0.42)$(shot 8 0.6 0.42)$(shot 8.4 0.6 0.42)$(shot 14 0.3 0.4)$(shot 14.4 0.3 0.4)"
-./遊ぶ.command "-Seed=${1:-4}" "-ShotDir=$OUT" -Shots=21 "-Keys=$K" > /dev/null 2>&1 & P=$!
+./遊ぶ.command "-Seed=${1:-4}" "-ShotDir=$OUT" -Shots=21 "-Keys=$K" "${@:2}" > /dev/null 2>&1 & P=$!
 ( sleep 60; kill $P 2>/dev/null ) > /dev/null 2>&1 & W=$!
 { wait $P; CODE=$?; } 2>/dev/null; disown $W; pkill -P $W 2>/dev/null; kill $W 2>/dev/null
 CHAIN=$(grep -c "SMASH chain" ~/Library/Logs/CitySmash/CitySmash.log)

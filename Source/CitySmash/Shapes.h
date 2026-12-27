@@ -18,10 +18,12 @@ public:
 	/** 羽根。根もと A から先 B へ、Chord の向きに幅を持つ */
 	void Wing(const FVector& A, const FVector& B, const FVector& Chord, double WidthA, double WidthB, double Thick, const FLinearColor& Color);
 	void Box(const FVector& Center, const FVector& Half, const FLinearColor& Color);
-	UStaticMesh* Make(UObject* Outer) const;
+	/** 平らな多角形を1枚。模様の座標も付けられる */
+	void Face(const TArray<FVector>& P, const FVector& N, const TArray<FVector2f>& UV, const FLinearColor& Color);
+	UStaticMesh* Make(UObject* Outer, const TCHAR* Material = TEXT("/Game/M_Paint.M_Paint")) const;
 
 private:
-	struct FVert { FVector P, N; FLinearColor C; };
+	struct FVert { FVector P, N; FLinearColor C; FVector2f UV = FVector2f::ZeroVector; };
 	void Quad(const FVert& A, const FVert& B, const FVert& C, const FVert& D);
 	void Tri(const FVert& A, const FVert& B, const FVert& C);
 	TArray<FVert> V; // 3つで1枚の三角形

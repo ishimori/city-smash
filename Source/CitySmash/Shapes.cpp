@@ -95,7 +95,12 @@ void FShape::Box(const FVector& Center, const FVector& Half, const FLinearColor&
 	Wing(Center - FVector(0, 0, Half.Z), Center + FVector(0, 0, Half.Z), FVector::ForwardVector, Half.X * 2, Half.X * 2, Half.Y * 2, Color);
 }
 
-UStaticMesh* FShape::Make(UObject* Outer) const
+void FShape::Face(const TArray<FVector>& P, const FVector& N, const TArray<FVector2f>& UV, const FLinearColor& Color)
+{
+	for (int32 k = 1; k + 1 < P.Num(); ++k) { Tri({ P[0], N, Color, UV[0] }, { P[k], N, Color, UV[k] }, { P[k + 1], N, Color, UV[k + 1] }); }
+}
+
+UStaticMesh* FShape::Make(UObject* Outer, const TCHAR* Material) const
 {
 	FMeshDescription D;
 	FStaticMeshAttributes At(D);
@@ -120,16 +125,17 @@ UStaticMesh* FShape::Make(UObject* Outer) const
 			FVector T, B; X.N.FindBestAxisVectors(T, B);
 			Normals[Ids[k]] = FVector3f(X.N); Tangents[Ids[k]] = FVector3f(T); Signs[Ids[k]] = 1;
 			Colors[Ids[k]] = FVector4f(X.C.R, X.C.G, X.C.B, X.C.A);
-			UVs.Set(Ids[k], 0, FVector2f::ZeroVector);
+			UVs.Set(Ids[k], 0, X.UV);
 		}
 		D.CreateTriangle(Group, Ids);
 	}
 	UStaticMesh* M = NewObject<UStaticMesh>(Outer);
-	M->GetStaticMaterials().Add(FStaticMaterial(LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/M_Paint.M_Paint")), TEXT("Paint"), TEXT("Paint")));
+	M->GetStaticMaterials().Add(FStaticMaterial(LoadObject<UMaterialInterface>(nullptr, Material), TEXT("Paint"), TEXT("Paint")));
 	UStaticMesh::FBuildMeshDescriptionsParams Params;
 	Params.bFastBuild = true;
 	Params.bCommitMeshDescription = false;
 	Params.bMarkPackageDirty = false;
+	Params.PerLODOverrides.AddDefaulted_GetRef().bUseFullPrecisionUVs = true;
 	M->BuildFromMeshDescriptions({ &D }, Params);
 	return M;
 }

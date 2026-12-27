@@ -25,6 +25,7 @@
 #include "DynamicRHI.h"
 #include "RenderTimer.h"
 #include "RHIStats.h"
+#include "Components/InstancedStaticMeshComponent.h"
 #include "Styling/CoreStyle.h"
 #include "Framework/Application/IInputProcessor.h"
 #include "Framework/Application/SlateApplication.h"
@@ -215,7 +216,7 @@ void ASmashPawn::MakeGround()
 		return A;
 	};
 	const FLinearColor Grass(0.26f, 0.36f, 0.22f), Road(0.17f, 0.18f, 0.20f), Pad(0.40f, 0.39f, 0.37f), Water(0.05f, 0.30f, 0.45f), Steel(0.62f, 0.16f, 0.07f);
-	const double Wide = 16500, Far = 90000;
+	const double Wide = City::Wide, Far = 90000;
 	Box(FVector(-Far, -Far * 2, -3500), FVector(Far, City::Quay, City::SeaBed), Water, true); // 海底（見えない）
 	Box(FVector(-Far * 3, -Far * 4, City::SeaZ - 3000), FVector(Far * 3, City::Quay + 10, City::SeaZ), Water, false); // 薄いと光の計算が狂って真っ黒になる
 	for (int32 R = 0; R < City::Rows; ++R)
@@ -245,8 +246,8 @@ void ASmashPawn::MakeGround()
 		Box(FVector(FStreet::AveX(k) + FStreet::AveHalf(k), Y - FStreet::Curb, Z), FVector(FStreet::AveX(k + 1) - FStreet::AveHalf(k + 1), Y + FStreet::Curb, Z + 16), Pad, false);
 	}
 	// 湾にかかるつり橋と、向こう岸の丘（眺めるだけで壊れない）
-	const double By = -27000, Deck = 1500, Pylon = 11000, Tall = 8500;
-	Box(FVector(-60000, By - 500, Deck), FVector(60000, By + 500, Deck + 250), Steel, false);
+	const double By = City::Quay - 19000, Deck = 1500, Pylon = 11000, Tall = 8500;
+	Box(FVector(-150000, By - 500, Deck), FVector(150000, By + 500, Deck + 250), Steel, false);
 	auto Cable = [&](const FVector& A, const FVector& B, double Thick)
 	{
 		AActor* C = SpawnShape(Cube, (A + B) / 2, FVector(FVector::Dist(A, B) / 100, Thick, Thick), Steel, false);
@@ -330,22 +331,47 @@ void ASmashPawn::ResetTower()
 	Tuning = FTuning();
 	Tuning.Load();
 	MakeTypes();
-	static const int32 Plan[City::Rows * City::Cols] = {
-		6, 2, 3, 6,   2, 6, 3, 2,
-		2, 4, 6, 0,   5, 3, 2, 4,
-		3, 1, 7, 5,   4, 0, 1, 3,
-		2, 0, 7, 1,   5, 3, 4, 6 };
+	// 真ん中ほど高く、海沿いと端は低く。同じ型は隣り合わせにしない。並びは毎回同じ
+	int32 Plan[City::Rows * City::Cols];
+	FRandomStream Lay(5);
+	for (int32 i = 0; i < (int32)UE_ARRAY_COUNT(Plan); ++i)
+	{
+		static const int32 Tall[] = { 0, 1, 5, 4 }, Mid[] = { 3, 4, 7, 2 }, Low[] = { 2, 6, 3, 6 };
+		const int32 C = i % City::Cols, R = i / City::Cols;
+		const float High = 1.15f - FMath::Abs(C - (City::Cols - 1) * 0.5f) / City::Cols * 1.3f - (R == 0 ? 0.6f : R == 1 ? 0.25f : 0) + Lay.FRandRange(-0.35f, 0.35f);
+		for (int32 Try = 0; Try < 8; ++Try)
+		{
+			const int32 k = Lay.RandHelper(4);
+			Plan[i] = High > 0.75f ? Tall[k] : High > 0.4f ? Mid[k] : Low[k];
+			if ((C == 0 || Plan[i - 1] != Plan[i]) && (R == 0 || Plan[i - City::Cols] != Plan[i])) { break; }
+		}
+	}
 	int32 Num = UE_ARRAY_COUNT(Plan);
 	FParse::Value(FCommandLine::Get(), TEXT("-Towers="), Num);
 	City::ClearRubble();
 	ATower::All.Reset();
+	for (UInstancedStaticMeshComponent* C : Shells) { C->GetOwner()->Destroy(); }
+	Shells.Reset();
+	for (UTowerType* T : Types)
+	{
+		AActor* A = GetWorld()->SpawnActor<AActor>();
+		UInstancedStaticMeshComponent* C = NewObject<UInstancedStaticMeshComponent>(A);
+		A->SetRootComponent(C);
+		C->SetMobility(EComponentMobility::Movable);
+		C->SetStaticMesh(T->Shell);
+		C->SetCollisionProfileName(TEXT("NoCollision"));
+		C->RegisterComponent();
+		Shells.Add(C);
+	}
+	const bool bShell = !FParse::Param(FCommandLine::Get(), TEXT("NoShell")); // 確認用：はじめから本物だけで描く
 	for (int32 k = 0; k < (int32)UE_ARRAY_COUNT(Plan); ++k)
 	{
 		// 見始めるビル（坂の一番上の列）から順に建てる
-		const int32 i = (k + 29) % UE_ARRAY_COUNT(Plan);
+		const int32 i = (k + City::Rows * City::Cols - City::Cols / 2 + 1) % UE_ARRAY_COUNT(Plan);
 		if (k >= Num) { break; }
 		ATower* T = GetWorld()->SpawnActor<ATower>(Lot(i), FRotator::ZeroRotator);
 		T->Build(Types[Plan[i]], Tuning);
+		if (bShell) { T->HideBehind(Shells[Plan[i]], Shells[Plan[i]]->AddInstance(FTransform(Lot(i)), true)); }
 		Towers.Add(T);
 		ATower::All.Add(T);
 	}
@@ -714,7 +740,7 @@ void ASmashPawn::MakeHeli()
 	Rotor = Part(Root, R.Make(this), FVector(-10, 0, 238));
 	TailRotor = Part(Root, T.Make(this), FVector(-815, 32, 170));
 
-	HeliPos = FVector(12500, 17500, 9000);
+	HeliPos = FVector(12500, City::RowY(City::Rows - 1) + 11800, 7500 + (City::Rows - 1) * City::Step);
 	Aim = HeliRot = FRotator(-10, -120, 0);
 	Marker = SpawnShape(TEXT("/Engine/BasicShapes/Sphere.Sphere"), FVector::ZeroVector, FVector(1), FLinearColor(0.1f, 0.8f, 1), false);
 	Marker->SetActorHiddenInGame(true);

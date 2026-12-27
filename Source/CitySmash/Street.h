@@ -1,5 +1,6 @@
 #pragma once
 #include "CoreMinimal.h"
+#include "City.h"
 
 class UInstancedStaticMeshComponent;
 class UStaticMesh;
@@ -8,10 +9,10 @@ class UStaticMesh;
 class FStreet
 {
 public:
-	/** 通りの真ん中のX（左から）。4本目だけが広い大通り */
-	static constexpr int32 NumAve = 9;
-	static double AveX(int32 k) { return k == 4 ? 0 : (k - 4) * 3500 + (k < 4 ? -900 : 900); }
-	static double AveHalf(int32 k) { return k == 4 ? 850 : 300; }
+	/** 通りの真ん中のX（左から）。真ん中だけが広い大通り */
+	static constexpr int32 NumAve = City::Cols + 1, Mid = City::Cols / 2;
+	static double AveX(int32 k) { return k == Mid ? 0 : (k - Mid) * 3500 + (k < Mid ? -900 : 900); }
+	static double AveHalf(int32 k) { return k == Mid ? 850 : 300; }
 	static constexpr double Curb = 1110; // 列の中心から歩道の端まで
 
 	void Begin(UWorld* World);

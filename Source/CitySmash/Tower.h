@@ -54,6 +54,8 @@ public:
 	TArray<double> Above; // 壊れていないときの、S階から上の重さ
 
 	UPROPERTY() TObjectPtr<UGeometryCollection> Collection;
+	/** 外から見える面だけを1つにまとめた形。壊れていないビルはこれで描く */
+	UPROPERTY() TObjectPtr<class UStaticMesh> Shell;
 	int32 Floors = 22, BaysX = 4, BaysY = 4;
 	FDesign Design;
 	TArray<FElement> Elements;
@@ -72,6 +74,8 @@ class ATower : public AActor
 public:
 	ATower();
 	void Build(UTowerType* InType, const FTuning& InTuning);
+	/** 壊れるまでの間、代わりに描く形を決める */
+	void HideBehind(class UInstancedStaticMeshComponent* InShell, int32 InIndex);
 	virtual void Tick(float Dt) override;
 
 	/** 線分が最初に部材へ当たる位置（Tは0〜1）。座標はどれも世界座標 */
@@ -124,6 +128,9 @@ private:
 	struct FPending { int32 Delay; TFunction<void()> Run; };
 
 	void ReadState();
+	/** 代わりの形を消して、壊れる本物を見せる */
+	void Reveal();
+	TWeakObjectPtr<class UInstancedStaticMeshComponent> Shell; int32 ShellIndex = INDEX_NONE;
 	/** いまの部材・かけらの位置（ビルから見た座標） */
 	const TArray<FTransform3f>& Poses() const;
 

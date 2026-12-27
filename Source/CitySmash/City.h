@@ -4,10 +4,11 @@
 /** 街の地形（坂・海）と、軽い崩れ方で積もった瓦礫の高さ。どこからでも引ける。 */
 namespace City
 {
-	constexpr int32 Rows = 4, Cols = 8;
+	constexpr int32 Rows = 8, Cols = 12;
 	constexpr double RowGap = 3800, Flat = 1400, Step = 500; // 段の間隔、平らな所の半分の幅、1段の高さ
-	constexpr double Quay = -8000, SeaZ = -300, SeaBed = -2500; // これより手前（y-）は海
+	constexpr double Quay = -(Rows - 1) * 0.5 * RowGap - 2300, SeaZ = -300, SeaBed = -2500; // これより手前（y-）は海
 
+	constexpr double Wide = Cols * 1750 + 2500; // 街の左右の端
 	inline double RowY(int32 Row) { return (Row - (Rows - 1) * 0.5) * RowGap; }
 	/** 地面の高さ（海では海底） */
 	inline double Ground(double Y)

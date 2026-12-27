@@ -1,4 +1,6 @@
 #include "Tower.h"
+#include "Shapes.h"
+#include "Components/InstancedStaticMeshComponent.h"
 #include "Chaos/ErrorReporter.h"
 #include "Chaos/PBDRigidClustering.h"
 #include "GeometryCollection/Facades/CollectionAnchoringFacade.h"
@@ -363,6 +365,7 @@ void UTowerType::MakeCollection(const FTuning& Tuning)
 	for (int32 e = 0; e < Elements.Num(); ++e) { Attach(1 + e, 0, Elements[e].Center); }
 
 	int32 v = 0, f = 0;
+	FShape Outside;
 	for (int32 s = 0; s < Shards.Num(); ++s)
 	{
 		const FShard& Sh = Shards[s];
@@ -415,6 +418,15 @@ void UTowerType::MakeCollection(const FTuning& Tuning)
 				if (Face.bCut) { return FVector2f(30 + (FVector3f(P) | T) / 100, 30 + (FVector3f(P) | B) / 100); }
 				return FVector2f(-4, -4);
 			};
+			// 外から見える面だけを、壊れる前の形に写す
+			const bool bOut = (Face.N.X * E.Center.X > 0 && FMath::Abs(E.Center.X) > Wide.X - 45) || (Face.N.Y * E.Center.Y > 0 && FMath::Abs(E.Center.Y) > Wide.Y - 45);
+			const bool bSeen = E.Kind == EKind::Roof ? true : E.Kind == EKind::Foundation ? false : E.Kind == EKind::Panel ? bWindow && bOut : E.Kind == EKind::Column ? bEdge && FMath::Abs(Face.N.Z) < 0.5 : bEdge || (bRoof && Face.N.Z > 0.5);
+			if (bSeen && !Face.bCut)
+			{
+				TArray<FVector> Ps; TArray<FVector2f> Uvs;
+				for (const FVector& P : Face.V) { Ps.Add(E.Center + P); Uvs.Add(PaintUV(P)); }
+				Outside.Face(Ps, Face.N, Uvs, Color);
+			}
 			for (const FVector& P : Face.V)
 			{
 				const FVector L = P - Sh.Center;
@@ -436,6 +448,7 @@ void UTowerType::MakeCollection(const FTuning& Tuning)
 		GC.VertexCount[s] = v - GC.VertexStart[s]; GC.FaceCount[s] = f - GC.FaceStart[s];
 		GC.BoundingBox[s] = Bounds; GC.InnerRadius[s] = R0; GC.OuterRadius[s] = R1;
 	}
+	Shell = Outside.Make(this, TEXT("/Game/M_Building.M_Building"));
 	GC.Sections[0].MaterialID = 0; GC.Sections[0].FirstIndex = 0; GC.Sections[0].NumTriangles = NumF;
 	GC.Sections[0].MinVertexIndex = 0; GC.Sections[0].MaxVertexIndex = NumV - 1;
 	FGeometryCollectionClusteringUtility::UpdateHierarchyLevelOfChildren(&GC, INDEX_NONE);
@@ -510,6 +523,21 @@ void ATower::Build(UTowerType* InType, const FTuning& InTuning)
 	Comp->MarkRenderStateDirty();
 }
 
+void ATower::HideBehind(UInstancedStaticMeshComponent* InShell, int32 InIndex)
+{
+	Shell = InShell; ShellIndex = InIndex;
+	Comp->SetVisibility(false);
+}
+
+void ATower::Reveal()
+{
+	if (ShellIndex == INDEX_NONE) { return; }
+	Comp->SetVisibility(true);
+	// 描画が追いつくまで重ねておくと二重に見えるので、同じコマで入れ替える
+	if (Shell.IsValid()) { Shell->UpdateInstanceTransform(ShellIndex, FTransform(FQuat::Identity, GetActorLocation(), FVector::ZeroVector), true, true, true); }
+	ShellIndex = INDEX_NONE;
+}
+
 /** 部材や破片の、いま実際に動いている一番上の塊 */
 template <typename T> static T* TopOf(T* P)
 {
@@ -553,6 +581,7 @@ void ATower::WakeSoon(const TArray<int32>& Upper, const FVector2D& Tip)
 
 void ATower::Break(const TArray<int32>& Release, const TArray<int32>& Upper)
 {
+	Reveal();
 	if (bLight) { LightBreak(Release, Upper); return; }
 	FGeometryCollectionPhysicsProxy* Proxy = Comp->GetPhysicsProxy();
 	FPhysScene_Chaos* Scene = GetWorld()->GetPhysicsScene();
@@ -804,7 +833,10 @@ void ATower::Settle()
 	const int32 NumBones = Type->RestCS.Num();
 	// 倒れ始めはとても遅いので、塊は折れたり切れたりした直後には固めない
 	const bool bChunks = Age - LastBreak > 3;
-	Solver->EnqueueCommandImmediate([Solver, Proxy, NumBones, bChunks, Store = Frozen]()
+	// 動く破片が多いときは、山の中で止まりかけている破片を早めに固める。0.25秒おきに続けて遅いことが条件なので、落ちている途中のものは当てはまらない
+	static const bool bEarly = !FParse::Param(FCommandLine::Get(), TEXT("LateSettle"));
+	const float Busy = bEarly ? FMath::Clamp((Frozen->Moving.load() - 900) / 900.f, 0.f, 1.f) : 0;
+	Solver->EnqueueCommandImmediate([Solver, Proxy, NumBones, bChunks, Busy, Store = Frozen]()
 	{
 		TSet<int32> Seen; int32 Moving = 0;
 		for (int32 b = 1; b < NumBones; ++b)
@@ -818,10 +850,10 @@ void ATower::Settle()
 			++Moving;
 			const bool bChunk = P != Own;
 			if (bChunk && !bChunks) { Store->Still.Remove(Id); continue; }
-			const float V = bChunk ? 10 : 35, W = bChunk ? 0.03f : 0.5f;
+			const float V = bChunk ? 10 : FMath::Lerp(35.f, 90.f, Busy), W = bChunk ? 0.03f : FMath::Lerp(0.5f, 1.5f, Busy);
 			if (P->GetV().SizeSquared() > V * V || P->GetW().SizeSquared() > W * W) { Store->Still.Remove(Id); continue; }
 			int32& N = Store->Still.FindOrAdd(Id);
-			if (++N < (bChunk ? 6 : 3)) { continue; }
+			if (++N < (bChunk ? 6 : Busy > 0.5f ? 2 : 3)) { continue; }
 			Store->Still.Remove(Id);
 			Solver->GetEvolution()->SetParticleObjectState(P, Chaos::EObjectStateType::Kinematic);
 			P->SetV(Chaos::FVec3(0)); P->SetW(Chaos::FVec3(0));
@@ -932,7 +964,7 @@ void ATower::Tick(float Dt)
 	Age += Dt; SettleTimer += Dt;
 	if (bLight) { StepLight(Dt); }
 	else if (bTouched && SettleTimer > 0.25f && !FParse::Param(FCommandLine::Get(), TEXT("NoSettle"))) { SettleTimer = 0; Settle(); }
-	if (!bTouched && WakeTimer > 0.25f) { WakeTimer = 0; ReadState(); bTouched = NumReleased() > 0; }
+	if (!bTouched && WakeTimer > 0.1f) { WakeTimer = 0; ReadState(); bTouched = NumReleased() > 0; if (bTouched) { Reveal(); } }
 	for (int32 i = Pending.Num() - 1; i >= 0; --i)
 	{
 		if (--Pending[i].Delay <= 0) { TFunction<void()> Run = MoveTemp(Pending[i].Run); Pending.RemoveAt(i); Run(); }
