@@ -345,11 +345,11 @@ void ATower::StepLight(double Dt)
 
 namespace
 {
-	constexpr float HeatTime = 0.9f, SagFrom = 0.45f, SagTime = 3.6f, CoolFrom = 2.6f, CoolTime = 6.5f; // 焼ける、沈み始める、沈みきる、冷え始める、冷めきる（秒）
+	constexpr float SagFrom = 0.8f, SagTime = 3.6f, CoolFrom = 3.2f, CoolTime = 6.5f; // やわらかくなり始める、沈みきるまで、冷え始める、冷めきるまで（秒。窓の光り方とひびは make_material.py）
 	float Ease(float X) { X = FMath::Clamp(X, 0.f, 1.f); return X * X * (3 - 2 * X); }
 }
 
-bool ATower::Melt(float Delay)
+bool ATower::Melt(float Delay, const FVector& Core)
 {
 	if (bMelt || StandingRatio() < 0.15f) { return false; }
 	GoLight();
@@ -358,6 +358,14 @@ bool ATower::Melt(float Delay)
 	bMelt = bTouched = bMoving = true;
 	MeltAge = -Delay;
 	MeltTop = FMath::Max(700.0, StandTop() - Base.Z);
+	const FVector2D To(Core - Base), Side = Type->HalfAt(0);
+	const FVector2D Gap(FMath::Max(0.0, FMath::Abs(To.X) - Side.X), FMath::Max(0.0, FMath::Abs(To.Y) - Side.Y));
+	const bool bHit = Gap.Size() < 400; // 柱が直撃した。溶ける間もなく、芯から光って一気に落ちる
+	MeltRate = bHit ? 2.4f : FMath::FRandRange(0.92f, 1.08f);
+	MeltLean = bHit ? 0.35f : FMath::FRandRange(1.05f, 1.35f);
+	MeltDir = To.GetSafeNormal().GetRotated(FMath::FRandRange(-22.f, 22.f));
+	if (MeltDir.IsNearlyZero()) { MeltDir = FVector2D(1, 0); }
+	Comp->SetCustomPrimitiveDataFloat(3, Core.X); Comp->SetCustomPrimitiveDataFloat(4, Core.Y); Comp->SetCustomPrimitiveDataFloat(5, Gap.Size());
 	const float A = FMath::FRand() * 6.28f, B = FMath::FRand() * 6.28f, C = FMath::FRand() * 6.28f;
 	for (int32 e = 0; e < Elements.Num(); ++e)
 	{
@@ -371,7 +379,7 @@ bool ATower::Melt(float Delay)
 			const float Q = FMath::Atan2(P.Y, P.X), In = FMath::Max(FMath::Abs(P.X) / H.X, FMath::Abs(P.Y) / H.Y);
 			// 向きごとに、垂れる長さと広がる遠さを変える
 			const float N = 0.5f + 0.28f * FMath::Sin(3 * Q + A) + 0.22f * FMath::Sin(11 * Q + B), W = 0.5f + 0.3f * FMath::Sin(2 * Q + C) + 0.2f * FMath::Sin(7 * Q + A);
-			Melts.Add({ e, s, Pose[s], FMath::Clamp((In - 0.75f) / 0.2f, 0.f, 1.f), 400 + N * N * 5500, 0.55f + 0.6f * W, FMath::FRandRange(-1.f, 1.f) });
+			Melts.Add({ e, s, Pose[s], FMath::Clamp((In - 0.75f) / 0.2f, 0.f, 1.f), 200 + N * N * 2600, 0.55f + 0.6f * W, FMath::FRandRange(-1.f, 1.f) });
 		}
 	}
 	return true;
@@ -381,55 +389,67 @@ bool ATower::Melt(float Delay)
 void ATower::HeatUp(float Dt)
 {
 	if (MeltAge > CoolFrom + CoolTime + 0.5f) { return; }
-	MeltAge += Dt;
-	const float T = FMath::Max(0.f, MeltAge), Cool = FMath::Clamp((T - CoolFrom) / CoolTime, 0.f, 1.f);
-	Comp->SetCustomPrimitiveDataFloat(0, Ease(T / 0.35f) * FMath::Square(1 - Cool));
-	Comp->SetCustomPrimitiveDataFloat(1, GetActorLocation().Z + FMath::Lerp(MeltTop + 800, -1500.f, FMath::Min(1.f, T / HeatTime)));
-	Comp->SetCustomPrimitiveDataFloat(2, Ease((T - HeatTime) / 1.5f) * 0.92f);
+	MeltAge += Dt * (MeltAge < CoolFrom ? MeltRate : 1);
+	const float T = FMath::Max(0.f, MeltAge);
+	Comp->SetCustomPrimitiveDataFloat(0, MeltAge > 0 ? 1 - FMath::Clamp((T - CoolFrom) / CoolTime, 0.f, 1.f) : 0);
+	Comp->SetCustomPrimitiveDataFloat(1, T);
+	Comp->SetCustomPrimitiveDataFloat(2, Ease((T - SagFrom) / 1.5f) * 0.92f);
 }
 
-/** ろうそくのように：溶けた上側（Front より上）は薄くつぶれて横へふくらみ、縁は壁を伝って垂れる。Front が地面まで下りると溜まりになる */
+/** 飴のように：腰からやわらかくなって、柱に近い側がへこみ、柱のほうへ曲がりながらつぶれ、最後は溜まりになる */
 void ATower::StepMelt()
 {
 	const FVector Base = GetActorLocation();
-	const float M = Ease((MeltAge - SagFrom) / SagTime), Pool = Ease((M - 0.6f) / 0.4f);
-	const float Level = MeltTop * (1 - M), Slump = FMath::Min(1.f, M * 5);
+	const float M = Ease((MeltAge - SagFrom) / SagTime), Pool = Ease((M - 0.62f) / 0.38f);
 	const FVector2D Foot = Type->HalfAt(0);
+	const FVector3f D(MeltDir.X, MeltDir.Y, 0), Axis(-MeltDir.Y, MeltDir.X, 0); // Axisまわりに回すと、上がDへ倒れる
 	bMeltDone = M >= 1;
+
+	// 高さごとの、つぶれ方・曲がり・中心線の位置
+	constexpr int32 N = 40;
+	float Thin[N + 1], Bend[N + 1], Mid[N + 1], Tall[N + 1], Weak[N + 1];
+	const float Left = FMath::Lerp(1.f, 0.075f, M), Step = MeltTop / N;
+	for (int32 i = 0; i <= N; ++i)
+	{
+		const float U = (float)i / N;
+		Weak[i] = FMath::Exp(-FMath::Square((U - 0.36f) / 0.2f));
+		Thin[i] = FMath::Pow(Left, FMath::Lerp(0.35f + 1.5f * Weak[i], 1.f, M));
+		const float Lean = MeltLean * Ease(M / 0.55f) * Ease((U - 0.08f) / 0.85f);
+		Bend[i] = Lean * (1 - Pool);
+		Mid[i] = i ? Mid[i - 1] + FMath::Sin(Lean) * Thin[i] * Step : 0;
+		Tall[i] = i ? Tall[i - 1] + FMath::Cos(Bend[i]) * Thin[i] * Step : 0;
+	}
 	for (const FMelt& K : Melts)
 	{
-		FVector3f P = K.Rest.GetTranslation(), S(1);
-		// 角と縁が先にだれて、てっぺんが丸くなる
-		const FVector2D Here = Type->HalfAt(P.Z);
-		const float Corner = FMath::Square(P.X / Here.X) + FMath::Square(P.Y / Here.Y), Wave = FMath::Sin(P.X * 0.0031f + MeltTop) * FMath::Sin(P.Y * 0.0037f + Base.X);
-		const float Front = FMath::Max(0.f, Level - (Corner * 900 + Wave * 450) * Slump), Above = FMath::Max(1.f, MeltTop - Front), Cap = Above * FMath::Lerp(0.20f, 0.085f, Pool);
-		const float Soft = Ease((P.Z - Front) / 900 + 0.5f); // 溶けた所との境目はなめらかにつなぐ
-		if (Soft > 0)
-		{
-			const float Up = FMath::Clamp((P.Z - Front) / Above, 0.f, 1.2f);
-			const float Drop = FMath::Min3(K.Drip * Ease(Above / 3500), Front, Above * 1.1f) * K.Edge;
-			const float R = FMath::Max(FMath::Abs(P.X) / Foot.X, FMath::Abs(P.Y) / Foot.Y);
-			// 溜まりは真ん中が高く、縁へ行くほど薄い
-			float Z = FMath::Lerp(Front - Drop, Front + Cap, Up) + K.Bump * 45 * M;
-			Z = FMath::Lerp(Z, Z * (1 - 0.75f * FMath::Min(1.f, R * R)), Pool);
-			const float Wide = 1 + Soft * (0.10f * FMath::Min(1.f, Above / 2500) + 0.05f * K.Edge * FMath::Min(1.f, Above / 1500) + Pool * K.Reach);
-			P.X *= Wide; P.Y *= Wide;
-			P.Z = FMath::Lerp(P.Z, Z, Soft);
-			const float Squash = FMath::Clamp((Cap + Drop) / Above, 0.09f, 1.f);
-			// 床と柱は中へ引っ込め、とろけた壁で包む
-			if (Elements[K.e].Kind == EKind::Slab || Elements[K.e].Kind == EKind::Column) { const float In = 1 - 0.16f * Soft * (1 - Pool); P.X *= In; P.Y *= In; }
-			S = FVector3f(Wide * 1.06f, Wide * 1.06f, FMath::Lerp(1.f, Squash, Soft));
-			P.Z = FMath::Max(P.Z, (float)(City::Ground(Base.Y + P.Y) - Base.Z) + 25 + 15 * K.Bump);
-		}
-		if (Elements[K.e].Kind == EKind::Roof) { P.Z -= FMath::Min(P.Z, 700 * Slump); S.X *= 1 - 0.6f * Slump; S.Y *= 1 - 0.6f * Slump; } // 屋上の物は、先に溶けて埋もれる
-		Pose[K.s] = FTransform3f(K.Rest.GetRotation(), P, S);
+		const FVector3f R = K.Rest.GetTranslation();
+		const EKind Kind = Elements[K.e].Kind;
+		const float At = FMath::Clamp(R.Z / Step, 0.f, N - 0.001f); const int32 i = At; const float F = At - i;
+		auto Get = [i, F](const float* V) { return FMath::Lerp(V[i], V[i + 1], F); };
+		const float C = Get(Thin), Q = Get(Bend), Over = FMath::Max(0.f, R.Z - MeltTop) * C;
+		// つぶれた分だけ横へふくらみ、腰は柱に近い側からへこむ。床と柱は中へ引っ込め、とろけた壁で包む
+		const float Wave = FMath::Sin(R.X * 0.0031f + MeltTop) * FMath::Sin(R.Z * 0.0023f + Base.X) + FMath::Sin(R.Y * 0.0037f + R.Z * 0.0016f);
+		float Wide = 1 + 0.22f * (1 - C) + 0.05f * Wave * FMath::Min(1.f, M * 4) + Pool * K.Reach;
+		if (Kind == EKind::Slab || Kind == EKind::Column) { Wide *= 1 - 0.16f * FMath::Min(1.f, M * 6) * (1 - Pool); }
+		if (Kind == EKind::Roof) { Wide *= 1 - 0.6f * FMath::Min(1.f, M * 6); }
+		float Along = (R | D) * Wide; const float Across = (R | Axis) * Wide;
+		if (Along > 0) { Along *= 1 - 0.6f * Get(Weak) * Ease(M / 0.3f) * (1 - Pool); }
+		const float Drop = K.Drip * K.Edge * Ease(M / 0.5f) * (1 - Pool);
+		FVector3f P = D * (Get(Mid) + Along * FMath::Cos(Q) + Over * FMath::Sin(Q)) + Axis * Across;
+		P.Z = Get(Tall) + Over * FMath::Cos(Q) - Along * FMath::Sin(Q) - Drop + K.Bump * 40 * M;
+		// 溜まりは真ん中が高く、縁へ行くほど薄い
+		P.Z *= 1 - 0.75f * Pool * FMath::Min(1.f, FMath::Max(FMath::Square(R.X / Foot.X), FMath::Square(R.Y / Foot.Y)));
+		if (Kind == EKind::Roof) { P.Z -= FMath::Min(FMath::Max(0.f, P.Z), 500 * FMath::Min(1.f, M * 5)); } // 屋上の物は、先に溶けて埋もれる
+		if (M > 0) { P.Z = FMath::Max(P.Z, (float)(City::Ground(Base.Y + P.Y) - Base.Z) + 25 + 15 * K.Bump); }
+		const float Slack = 1 + 0.12f * FMath::Min(1.f, M * 6); // 曲げた外側に、すき間ができないように
+		const FVector3f S(Wide * Slack, Wide * Slack, FMath::Clamp(C + Drop / 2500, 0.09f, 1.f) * Slack);
+		Pose[K.s] = FTransform3f(FQuat4f(Axis, Q) * K.Rest.GetRotation(), P, S);
 		FElement& E = Elements[K.e];
-		if (E.bStanding && P.Z < K.Rest.GetTranslation().Z * 0.6f - 50)
+		if (E.bStanding && P.Z < R.Z * 0.6f - 50)
 		{
 			E.bStanding = false; E.bReleased = true;
 			Pose[E.Bone].SetTranslation(FVector3f(0, 0, -1e6f));
 		}
-		if (K.Edge > 0.5f && Soft > 0.5f && FMath::FRand() < 0.0016f) { SteamAt.Add(Base + FVector(P)); }
+		if (K.Edge > 0.5f && M > 0 && FMath::FRand() < 0.0011f) { SteamAt.Add(Base + FVector(P)); }
 	}
 	if (!bMeltDone) { return; }
 	for (const FMelt& K : Melts)

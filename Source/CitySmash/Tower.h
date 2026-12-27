@@ -117,8 +117,8 @@ public:
 	/** 軽い崩れ方に切り替える（まだ倒れていないビルだけ） */
 	void GoLight();
 	bool IsLight() const { return bLight; }
-	/** Delay秒後から、上から焼けて溶け、沈んで、溜まりになって冷える。立っている部分が少なければ何もせず false */
-	bool Melt(float Delay);
+	/** Delay秒後から、Core（光の柱）に近い側の窓の奥から焼け、Coreのほうへ傾きながら溶けて沈み、溜まりになって冷える。立っている部分が少なければ何もせず false */
+	bool Melt(float Delay, const FVector& Core);
 	/** 溶けている所（世界座標）。湯気と火の粉を出したら空にする */
 	TArray<FVector> SteamAt;
 	/** 本格的な計算で、いま崩れている最中か */
@@ -158,7 +158,7 @@ private:
 	void HeatUp(float Dt);
 	struct FMelt { int32 e, s; FTransform3f Rest; float Edge, Drip, Reach, Bump; }; // Edge=外側の度合い Drip=垂れる長さ Reach=広がる遠さ
 	TArray<FMelt> Melts;
-	bool bMelt = false, bMeltDone = false; float MeltAge = 0, MeltTop = 0; // MeltTop=溶け始めの高さ
+	bool bMelt = false, bMeltDone = false; float MeltAge = 0, MeltTop = 0, MeltRate = 1, MeltLean = 0; FVector2D MeltDir = FVector2D::ZeroVector; // Top=溶け始めの高さ Rate=進む速さ Lean=傾く角度 Dir=傾く向き
 	void LightBreak(const TArray<int32>& Release, const TArray<int32>& Upper);
 	void LightTopple(int32 Storey, const FVector2D& Edge, const FVector2D& Dir, bool bHinge);
 	void Free(int32 e, const FVector& Vel);

@@ -73,7 +73,8 @@ return float4(lerp(wall, g, glass), glass * (1 - blind * 0.7));
     body = node(unreal.MaterialExpressionCustom, code=code, output_type=unreal.CustomMaterialOutputType.CMOT_FLOAT4, inputs=[pin(n) for n in ('UV', 'Col', 'Rnd')])
     link(uv, body, 'UV'); link(vc, body, 'Col'); link(vc, body, 'Rnd', 'A')
     rgb = node(unreal.MaterialExpressionComponentMask, r=True, g=True, b=True, a=False); link(body, rgb, '')
-    # 溶けるビル（ATower::Melt）。0=熱さ 1=熱が降りてきた高さ 2=焦げ。ふだんは全部0で、計算もしない
+    glass = node(unreal.MaterialExpressionComponentMask, r=False, g=False, b=False, a=True); link(body, glass, '')
+    # 溶けるビル（ATower::Melt）。0=熱さ 1=始まってからの秒数 2=焦げ 3・4=柱の位置 5=柱から一番近い面までの距離。ふだんは全部0で、計算もしない
     melt = '''
 if (Heat <= 0.001 && Char <= 0.001) return 0;
 float n = 0, amp = 0.6; float3 p = WP / float3(330, 330, 1000); p.z += Time * 0.55; // 模様が下へ流れる
@@ -86,22 +87,28 @@ for (int o = 0; o < 3; ++o)
     p *= 2.3; amp *= 0.45;
 }
 n = saturate((n - 0.27) * 1.7);
-float t = saturate(Heat * smoothstep(HeatZ - 700, HeatZ + 700, WP.z) * 1.45 - (1 - n) * 0.95); // 冷えるときは、すじを残して暗くなる
+// その場所の経過時間（秒）。柱に近い側から始まり、むらがある
+float a = Age - (distance(WP.xy, float2(CoreX, CoreY)) - Near) / 5500 + (n - 0.5) * 0.35;
+float room = smoothstep(0, 0.45, a) * Glass;                       // 窓の奥が光る
+float vein = 1 - smoothstep(0.02, 0.16, abs(n - 0.52));            // 壁に光るひびが走る
+float crack = smoothstep(0.35, 0.75, a) * vein * 0.75;
+float full = smoothstep(0.65, 1.25, a) * saturate(1.22 - (1 - n) * 1.0); // 全体がとろける
+float cool = (1 - Heat) * (1.6 - n);                               // 冷えるときは、すじを残して暗くなる
+float t = saturate(max(max(room * (0.62 + 0.38 * smoothstep(0.2, 0.7, a)), crack), full) - cool);
 float3 c = lerp(float3(0, 0, 0), float3(0.42, 0.018, 0.002), smoothstep(0, 0.35, t));
 c = lerp(c, float3(1.25, 0.17, 0.012), smoothstep(0.35, 0.75, t));
 c = lerp(c, float3(2.3, 0.85, 0.12), smoothstep(0.75, 1, t));
-c *= (0.62 + 0.38 * dot(N, normalize(float3(-0.5, -0.6, 0.62)))) * (0.55 + 0.9 * saturate(dot(Skin, 0.33) * 1.6)); // 面の向きと、窓や壁の模様を残して、形が分かるようにする
-return float4(c, saturate(max(Char, t * 3)));
+c *= 0.62 + 0.38 * dot(N, normalize(float3(-0.5, -0.6, 0.62))); // 面の向きを残して、形が分かるようにする
+return float4(c, saturate(max(Char * smoothstep(0.5, 1.3, a), t * 3)));
 '''
     def cpd(name, i): return node(unreal.MaterialExpressionScalarParameter, parameter_name=name, default_value=0.0, use_custom_primitive_data=True, primitive_data_index=i)
     wp = node(unreal.MaterialExpressionWorldPosition); tm = node(unreal.MaterialExpressionTime)
-    hot = node(unreal.MaterialExpressionCustom, code=melt, output_type=unreal.CustomMaterialOutputType.CMOT_FLOAT4, inputs=[pin(n) for n in ('WP', 'Time', 'Heat', 'HeatZ', 'Char', 'N', 'Skin')])
-    for src, n in ((wp, 'WP'), (tm, 'Time'), (cpd('Heat', 0), 'Heat'), (cpd('HeatZ', 1), 'HeatZ'), (cpd('Char', 2), 'Char'), (node(unreal.MaterialExpressionVertexNormalWS), 'N'), (rgb, 'Skin')): link(src, hot, n)
+    hot = node(unreal.MaterialExpressionCustom, code=melt, output_type=unreal.CustomMaterialOutputType.CMOT_FLOAT4, inputs=[pin(n) for n in ('WP', 'Time', 'Heat', 'Age', 'Char', 'CoreX', 'CoreY', 'Near', 'N', 'Glass')])
+    for src, n in ((wp, 'WP'), (tm, 'Time'), (cpd('Heat', 0), 'Heat'), (cpd('Age', 1), 'Age'), (cpd('Char', 2), 'Char'), (node(unreal.MaterialExpressionVertexNormalWS), 'N'), (cpd('CoreX', 3), 'CoreX'), (cpd('CoreY', 4), 'CoreY'), (cpd('Near', 5), 'Near'), (glass, 'Glass')): link(src, hot, n)
     glow = node(unreal.MaterialExpressionComponentMask, r=True, g=True, b=True, a=False); link(hot, glow, '')
     burnt = node(unreal.MaterialExpressionComponentMask, r=False, g=False, b=False, a=True); link(hot, burnt, '')
     slag = node(unreal.MaterialExpressionConstant3Vector, constant=unreal.LinearColor(0.035, 0.028, 0.025, 1))
     skin = node(unreal.MaterialExpressionLinearInterpolate); link(rgb, skin, 'A'); link(slag, skin, 'B'); link(burnt, skin, 'Alpha')
-    glass = node(unreal.MaterialExpressionComponentMask, r=False, g=False, b=False, a=True); link(body, glass, '')
     def mix(a, b):
         e = node(unreal.MaterialExpressionLinearInterpolate, const_a=a, const_b=b); link(glass, e, 'Alpha'); return e
     assert L.connect_material_property(skin, '', MP.MP_BASE_COLOR)

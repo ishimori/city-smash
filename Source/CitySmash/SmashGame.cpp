@@ -641,7 +641,7 @@ void ASmashPawn::UpdateOrbits(float Dt)
 			if (Far > O.Ring) { continue; }
 			O.Ahead.RemoveAtSwap(k);
 			// 柱のそばは、砕けずに溶ける。柱から遠いほど遅れて始まる
-			if (Far < Tuning.MeltWide && !X->IsBusy() && X->Melt(Far / Tuning.MeltWide * 0.5f))
+			if (Far < Tuning.MeltWide && !X->IsBusy() && X->Melt(Far / Tuning.MeltWide * 0.25f, O.Target))
 			{
 				if (!O.bMelting) { O.bMelting = true; Sound->Play(ESmash::Melt, Tuning.Volume); }
 				X->bShot = true; continue;
