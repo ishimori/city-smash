@@ -141,20 +141,33 @@ namespace
 		return S;
 	}
 
-	/** レーザー：高い所から落ちてくる張りつめた音と、焼き切る雑音 */
+	/** レーザー：ビューーーンと鳴り続け（光が出ている1.6秒）、低くなりながら遠くへ響いて消える */
 	TArray<float> MakeLaser(FRandomStream& R)
 	{
-		TArray<float> S = Silence(1.5f);
-		FLow Hiss, Body; double A = 0, B = 0, Sub = 0; const float Tune = R.FRandRange(0.94f, 1.06f);
-		for (int32 i = 0; i < S.Num(); ++i)
+		TArray<float> Dry = Silence(4.6f);
+		constexpr float Hold = 1.6f;
+		FLow Buzz, Hiss, Air, Hit; double A = 0, B = 0.3, C = 0.6; const float Tune = R.FRandRange(0.96f, 1.04f);
+		for (int32 i = 0; i < Dry.Num(); ++i)
 		{
-			const float T = (float)i / Rate, Hz = (150 + 1500 * FMath::Exp(-T * 7) + 260 * FMath::Exp(-T * 1.6f)) * Tune;
-			A += 2 * PI * Hz / Rate; B += 2 * PI * Hz * 1.012 / Rate; Sub += 2 * PI * (48 + 70 * FMath::Exp(-T * 8)) / Rate;
-			const float Tone = (FMath::Tanh(2.4f * FMath::Sin(A)) + FMath::Tanh(2.4f * FMath::Sin(B))) * 0.28f * FMath::Exp(-T * 3.2f);
-			const float X = Noise(R), Burn = (X - Hiss.Run(X, 1800)) * 0.35f * FMath::Exp(-T * 5) + Body.Run(X, 420) * 3 * FMath::Exp(-T * 3);
-			S[i] = FMath::Tanh(1.5f * (Tone + Burn + FMath::Sin(Sub) * 0.9f * FMath::Exp(-T * 3))) * (1 - FMath::Exp(-T * 700));
+			const float T = (float)i / Rate, After = FMath::Max(0.f, T - Hold);
+			const float Hz = 104 * Tune * (1 - 0.5f * FMath::Exp(-T * 16)) * (1 + 0.05f * T) * (0.55f + 0.45f * FMath::Exp(-After * 1.2f));
+			A += Hz / Rate; B += Hz * 1.007 / Rate; C += Hz * 1.498 / Rate;
+			auto Saw = [](double P) { return (float)(2 * (P - FMath::FloorToDouble(P)) - 1); };
+			const float Open = (520 + 2600 * FMath::Exp(-T * 5) + 900 * FMath::Min(1.f, T / Hold)) * FMath::Exp(-After * 1.1f) + 160; // 出だしが鋭く、消えるにつれてこもる
+			const float Body = Buzz.Run(Saw(A) + Saw(B) + 0.5f * Saw(C), Open) * (1 + 0.12f * FMath::Sin(2 * PI * 9 * T));
+			const float Ring = FMath::Sin(2 * PI * 8 * A + 1.5f * FMath::Sin(2 * PI * 5 * T)) * 0.10f + FMath::Sin(2 * PI * 12.02 * B) * 0.05f;
+			const float X = Noise(R), Rush = (Air.Run(X, 3800) - Hiss.Run(X, 900)) * 0.55f;
+			const float Punch = Hit.Run(Noise(R), 900) * 5 * FMath::Exp(-T * 9);
+			const float Env = (1 - FMath::Exp(-T * 70)) * FMath::Exp(-After * 1.7f);
+			Dry[i] = FMath::Tanh(1.3f * (Body * 0.75f + Ring + Rush + FMath::Sin(PI * A) * 0.8f + Punch)) * Env;
 		}
-		FadeOut(S, 0.4f);
+		TArray<float> S = Dry;
+		for (const FVector3f& E : { FVector3f(0.17f, 0.34f, 1600), FVector3f(0.39f, 0.26f, 1000), FVector3f(0.68f, 0.19f, 700), FVector3f(1.05f, 0.13f, 500) }) // ビルに跳ね返る余韻
+		{
+			FLow L; const int32 Late = E.X * Rate;
+			for (int32 i = Late; i < S.Num(); ++i) { S[i] += L.Run(Dry[i - Late], E.Z) * E.Y; }
+		}
+		FadeOut(S, 1.2f);
 		return S;
 	}
 }

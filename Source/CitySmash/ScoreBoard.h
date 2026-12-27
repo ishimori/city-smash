@@ -22,6 +22,7 @@ struct FScoreBoard
 	/** 選んでいる武器を1発使う。残っていなければ false */
 	bool Spend(EWeapon& Out);
 	void Pick(EWeapon W);
+	EWeapon Now() const { return Weapon; }
 	/** 押せるボタンの上にカーソルがあるか */
 	EDo Under(const FVector2D& Pixel, const FVector2D& Screen) const;
 	/** InAir=まだ爆発していない弾の数、Dt=スローで遅くなる時間、Real=実時間 */

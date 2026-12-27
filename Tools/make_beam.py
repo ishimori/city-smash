@@ -17,15 +17,19 @@ if not unreal.EditorAssetLibrary.does_asset_exist(P):
         assert L.connect_material_expressions(a, out, b, to), (a.get_name(), b.get_name(), to)
     color = node(unreal.MaterialExpressionVectorParameter, parameter_name='Color', default_value=unreal.LinearColor(0.1, 0.8, 1, 1))
     power = node(unreal.MaterialExpressionScalarParameter, parameter_name='Power', default_value=1)
-    # 真ん中ほど明るく、縁ほど薄く。線に沿って見ても暗くならないように、線と直角な向きだけで決める。端のふたは消す
-    look, face, axis = node(unreal.MaterialExpressionCameraVectorWS), node(unreal.MaterialExpressionPixelNormalWS), node(unreal.MaterialExpressionObjectOrientation)
+    # 真ん中ほど明るく、縁ほど薄く。線に沿って見ても暗くならないように、線と直角な向きだけで決める。中を明るさのむらが奥へ流れる
+    src = {'Look': node(unreal.MaterialExpressionCameraVectorWS), 'Face': node(unreal.MaterialExpressionPixelNormalWS),
+        'Axis': node(unreal.MaterialExpressionVectorParameter, parameter_name='Axis', default_value=unreal.LinearColor(1, 0, 0, 0)),
+        'Pos': node(unreal.MaterialExpressionWorldPosition, world_position_shader_offset=unreal.WorldPositionIncludedOffsets.WPT_CAMERA_RELATIVE), 'T': node(unreal.MaterialExpressionTime)}
     names = []
-    for n in ('Look', 'Face', 'Axis'):
+    for n in src:
         names.append(unreal.CustomInput()); names[-1].set_editor_property('input_name', n)
-    soft = node(unreal.MaterialExpressionCustom, output_type=unreal.CustomMaterialOutputType.CMOT_FLOAT1,
-        code='float3 c = normalize(Look - Axis * dot(Look, Axis) + 1e-5); return pow(saturate(dot(c, Face)), 1.8) * (abs(dot(Face, Axis)) < 0.7 ? 1 : 0);',
-        inputs=names)
-    link(look, soft, 'Look'); link(face, soft, 'Face'); link(axis, soft, 'Axis')
+    soft = node(unreal.MaterialExpressionCustom, output_type=unreal.CustomMaterialOutputType.CMOT_FLOAT1, inputs=names, code="""
+float3 A = Axis.xyz, c = normalize(Look - A * dot(Look, A) + 1e-5);
+float u = dot(Pos, A); float3 q = Pos - A * u;
+float flow = 0.80 + 0.13 * sin(u * 0.0032 - T * 24 + 2 * sin(dot(q, float3(0.006, 0.008, 0.010)))) + 0.09 * sin(u * 0.0097 - T * 41 + dot(q, float3(0.006, -0.009, 0.008)));
+return pow(saturate(dot(c, Face)), 1.8) * (abs(dot(Face, A)) < 0.9 ? 1 : 0) * flow;""")
+    for n, e in src.items(): link(e, soft, n)
     a = node(unreal.MaterialExpressionMultiply); link(color, a, 'A'); link(power, a, 'B')
     b = node(unreal.MaterialExpressionMultiply); link(a, b, 'A'); link(soft, b, 'B')
     assert L.connect_material_property(b, '', MP.MP_EMISSIVE_COLOR)

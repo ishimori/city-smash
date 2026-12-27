@@ -1,5 +1,5 @@
 #!/bin/bash
-# Contentの素材を作り直す（素材を作るPythonを直したときだけ使う。約10秒）
+# Contentの素材を作り直す（素材を作るPythonを直したときだけ使う。約10秒。Tools/build.sh と同時に動かすと失敗する）
 # 使い方: Tools/make_assets.sh [M_Building|M_Dust|M_Paint|M_Beam]（名前を省くと全部）
 ONLY="$1"
 cd "$(dirname "$0")/.." || exit 1

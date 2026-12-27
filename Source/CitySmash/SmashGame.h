@@ -40,7 +40,7 @@ private:
 	/** 線の上のビルを、手前から順に全部貫く */
 	void FireLaser(const FVector& From, const FVector& Dir);
 	/** 焼き切った所の光・火花・煙 */
-	void Burn(const FVector& P, const FVector& Dir);
+	void Burn(const FVector& P, const FVector& Dir, bool bFirst);
 	void UpdateMissiles(float Dt);
 	void AutoTest(float Dt);
 	void UpdateChain(float Dt, float Real);
@@ -76,11 +76,20 @@ private:
 	TSharedPtr<class STextBlock> Hint, Reticle;
 	UPROPERTY() TArray<TObjectPtr<AActor>> Keep;
 	TArray<FMissile> Missiles;
-	struct FFlash { TWeakObjectPtr<AActor> Actor; float Age = 0, Peak = 0; };
+	struct FFlash { TWeakObjectPtr<AActor> Actor; float Age = 0, Peak = 0, Life = 0.45f; };
 	TArray<FFlash> Flashes;
-	struct FBeam { TWeakObjectPtr<AActor> Actor; TWeakObjectPtr<class UMaterialInstanceDynamic> Paint; float Age = 0, Peak = 1, Thick = 1, Length = 1; };
+	/** 光の線。芯・光・もやの3重で、根もとは細く、先は太い */
+	struct FBeam { TWeakObjectPtr<AActor> Head[3], Body[3]; TWeakObjectPtr<class UMaterialInstanceDynamic> Paint[6]; FVector From, End, Muzzle; bool bFollow = false; float Age = 0; };
+	void UpdateBeams(float Dt);
+	/** 起動直後の1秒だけ、壊れたビルとレーザーを見えない形で描いておく */
+	void WarmUp(float Real);
+	float WarmLeft = 1;
+	TWeakObjectPtr<ATower> WarmTower;
+	TArray<TWeakObjectPtr<AActor>> WarmBeams;
+	UPROPERTY() TObjectPtr<class UStaticMesh> BeamHead;
+	UPROPERTY() TObjectPtr<class UMaterialInterface> BeamPaint;
 	TArray<FBeam> Beams;
-	struct FSecond { float Wait; TWeakObjectPtr<ATower> Target; FVector Pos, Dir; float Length = 0; }; // Length>0 はレーザー
+	struct FSecond { float Wait; TWeakObjectPtr<ATower> Target; FVector Pos, Dir; float Length = 0, Size = 1; bool bFirst = true; }; // Length>0 はレーザー
 	TArray<FSecond> Seconds; // 少し遅れて、下の階で起きる2回目の爆発
 	void BlastAt(const FVector& Entry, const FVector& Deep, const FVector& Dir, float Size);
 	void UpdateDust(float Dt);
