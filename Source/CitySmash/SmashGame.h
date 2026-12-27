@@ -87,7 +87,11 @@ private:
 	void FireAt(const FVector& Target, const FVector& Look);
 	/** それぞれの操作から、ヘリが進みたい速度を決める */
 	FVector SteerByKeys(APlayerController* PC, float Real);
-	FVector SteerByMouse(APlayerController* PC, float Real);
+	/** 左右へ回る強さ（-1〜1、右が正） */
+	float SteerByMouse(APlayerController* PC, float Real);
+	void StartRing();
+	void TickRing(float Push, float Real);
+	void FlyFree(const FVector& Want, float HeliDt);
 	/** Rich=炎や火花の量（1で普通） */
 	void Explode(const FVector& P, float Rich = 1);
 	void TickHeli(APlayerController* PC, float Real);
@@ -145,10 +149,11 @@ private:
 	FTuning Tuning;
 
 	EMode Mode = EMode::Mouse;
-	UPROPERTY() TObjectPtr<AActor> Marker;           // 行き先の印
-	FVector Dest = FVector::ZeroVector; bool bMoving = false;
-	bool bTrack = true;                                // ビルを画面に入れ続ける（ドラッグすると外れ、ビルを撃つと戻る）
-	float HeliDist = 4600, THeliDist = 4600;
+	// 街の周りを回る操作（EMode::Mouse）。角度は街の真ん中から見たヘリの方角（度）
+	double RingAngle = 60, RingSpeed = 0, RingPush = 0; // RingPush=崩れたビルから外へよけている量
+	float RingZoom = 0.5f, TRingZoom = 0.5f, HoldTime = 0, HoldSide = 0;
+	FRotator LookOff = FRotator::ZeroRotator;           // 見回して、街の正面からずらした向き
+	bool bStick = false; double StickFrom = 0;          // 右ボタンを押したまま左右に動かしている
 	FVector2D AutoCursor = FVector2D(0.5, 0.5);
 	int32 SeenSnaps = 0; float AutoSlowLeft = 0, AutoSlowWait = 0;
 	FVector HeliPos = FVector::ZeroVector, HeliVel = FVector::ZeroVector;

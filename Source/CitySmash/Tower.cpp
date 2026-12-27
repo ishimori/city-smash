@@ -216,7 +216,7 @@ void FTuning::Load()
 	Get(TEXT("Shake"), Shake);
 	Get(TEXT("SecondBlast"), SecondBlast);
 	Get(TEXT("Dust"), Dust);
-	Get(TEXT("CameraFollow"), CameraFollow);
+	Get(TEXT("LapTime"), LapTime);
 	Get(TEXT("EscapeSpeed"), EscapeSpeed);
 	Get(TEXT("Volume"), Volume);
 	Get(TEXT("AutoSlow"), AutoSlow);
