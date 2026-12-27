@@ -1,9 +1,12 @@
 #!/bin/bash
 # Contentの素材を作り直す（素材を作るPythonを直したときだけ使う。約10秒）
+# 使い方: Tools/make_assets.sh [M_Building|M_Dust|M_Paint]（名前を省くと全部）
+ONLY="$1"
 cd "$(dirname "$0")/.." || exit 1
 ENGINE="/Users/Shared/Epic Games/UE_5.9/Engine/Binaries/Mac/UnrealEditor-Cmd"
 KEEP="$(mktemp -d)"
 make() { # 名前 スクリプト
+	[ -n "$ONLY" ] && [ "$ONLY" != "$1" ] && return 0
 	mv "Content/$1.uasset" "$KEEP/" 2>/dev/null
 	"$ENGINE" "$PWD/CitySmash.uproject" -run=pythonscript "-script=$PWD/Tools/$2" -unattended -nosplash -AllowCommandletRendering -stdout > "$KEEP/$1.log" 2>&1
 	grep -E "LogPython: Error|SM6.*rror|Failed to compile|err0:" "$KEEP/$1.log" | cut -c30-260 | head -15
@@ -11,5 +14,6 @@ make() { # 名前 スクリプト
 }
 make M_Building make_material.py & A=$!
 make M_Dust make_dust.py & B=$!
-wait $A; RA=$?; wait $B; RB=$?
-exit $((RA + RB))
+make M_Paint make_paint.py & C=$!
+wait $A; RA=$?; wait $B; RB=$?; wait $C; RC=$?
+exit $((RA + RB + RC))

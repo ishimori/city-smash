@@ -63,6 +63,8 @@ public:
 	int32 Snaps = 0;
 	/** 部材が外れた場所（世界座標）。土煙を出したら空にする */
 	TArray<FVector> DustAt;
+	/** 外れた外壁（窓ガラス）の数。音に使う */
+	int32 GlassBroken = 0;
 	/** 倒れ始めた回数。増えたら、まわりで固まっている破片を動けるように戻す */
 	int32 Topples = 0, SeenTopples = 0;
 	bool bShot = false; // ミサイルが直接当たった
@@ -118,6 +120,8 @@ private:
 	struct FFalling { int32 Bottom, Top; float Angle; };
 	void Solve(float Dt);
 	void SnapFalling();
+	/** 部材が外れた場所と、窓の数を記録する（土煙と音に使う） */
+	void Broke(const FElement& E, const FVector3f& Local) { DustAt.Add(GetActorLocation() + FVector(Local)); GlassBroken += E.Kind == EKind::Panel; }
 	/** 切り離した塊を起こす。隣から崩されたビルでは、眠ったまま宙に残ることがある */
 	void WakeSoon(const TArray<int32>& Upper, const FVector2D& Tip = FVector2D::ZeroVector);
 	/** しばらく止まっている破片や塊を固めて、計算から外す */

@@ -1,5 +1,6 @@
 #include "SmashGame.h"
 #include "City.h"
+#include "Shapes.h"
 #include "SmashSound.h"
 #include "AudioDevice.h"
 #include "Camera/CameraComponent.h"
@@ -314,7 +315,7 @@ void ASmashPawn::ResetTower()
 		ATower::All.Add(T);
 	}
 	Tower = Towers[0];
-	LastReleased = 0;
+	LastReleased = 0; Rumble = 0;
 	SeenSnaps = 0; AutoSlowLeft = AutoSlowWait = 0;
 	bTrack = true;
 	Chain = 0; BannerLeft = 0;
@@ -345,8 +346,10 @@ void ASmashPawn::Fire(const FVector& From, const FVector& Dir)
 	FMissile M;
 	M.Pos = From;
 	M.Vel = Dir * Tuning.MissileSpeed;
-	M.Actor = SpawnShape(TEXT("/Engine/BasicShapes/Cylinder.Cylinder"), From, FVector(0.9f, 0.9f, 5), FLinearColor(0.9f, 0.12f, 0.05f), false);
-	M.Actor->SetActorRotation(FRotationMatrix::MakeFromZ(Dir).Rotator());
+	M.Trail = From;
+	M.Actor = SpawnMesh(MissileMesh);
+	M.Actor->SetActorLocationAndRotation(From, Dir.Rotation());
+	Sound->Play(ESmash::Launch, Tuning.Volume * 0.5f);
 	Keep.Add(M.Actor);
 	Missiles.Add(M);
 }
@@ -389,6 +392,13 @@ void ASmashPawn::UpdateMissiles(float Dt)
 			continue;
 		}
 		M.Pos = Next;
+		// 噴き出す炎と、跡に残る煙
+		const FVector Tail = Next - Dir * 290;
+		if (FVector::Dist(Tail, M.Trail) > 330)
+		{
+			M.Trail = Tail;
+			Dust.Add(Tail, -Dir * 900 + FMath::VRand() * 60, 150, 300, 1.3f, 1, 1.25f, 0.07f);
+		}
 		M.Actor->SetActorLocation(Next);
 	}
 	for (int32 i = Seconds.Num() - 1; i >= 0; --i)
@@ -441,6 +451,12 @@ void ASmashPawn::UpdateDust(float Dt)
 	Dust.Tick(Dt, GetActorLocation(), GetActorRotation());
 }
 
+/** 近いほど大きく聞こえる（0.2〜1） */
+float ASmashPawn::Loud(const FVector& P) const
+{
+	return FMath::Clamp(FMath::Pow(9000.f / (float)FMath::Max(1.0, FVector::Dist(P, GetActorLocation())), 0.65f), 0.25f, 1.f);
+}
+
 int32 ASmashPawn::NumBusy() const
 {
 	int32 N = 0;
@@ -466,6 +482,7 @@ void ASmashPawn::UpdateChain(float Dt, float Real)
 			UE_LOGF(LogTemp, Display, "SMASH chain %d", Chain);
 		}
 		X->SeenTopples = X->Topples;
+		Sound->Play(ESmash::Thud, Tuning.Volume * 0.7f * Loud(X->GetActorLocation()));
 		// 倒れるビルに載っている、またはもたれている破片が宙に残らないようにする
 		const FBox Area = FBox::BuildAABB(X->GetActorLocation() + FVector(0, 0, X->Height() / 2), FVector(1700, 1700, X->Height() / 2 + 1000));
 		for (ATower* Y : Towers) { Y->Thaw(Area); }
@@ -477,7 +494,7 @@ void ASmashPawn::UpdateChain(float Dt, float Real)
 		if (!X->HasFallen()) { continue; }
 		for (ATower* Y : Towers)
 		{
-			if (X != Y && X->PressOn(*Y, ChainTimer)) { Shake = FMath::Min(1.5f, Shake + 0.5f); Sound->Boom(Tuning.Volume * 0.6f); }
+			if (X != Y && X->PressOn(*Y, ChainTimer)) { Shake = FMath::Min(1.5f, Shake + 0.5f); Sound->Play(ESmash::Thud, Tuning.Volume * 0.8f * Loud(Y->GetActorLocation())); }
 		}
 		X->RememberPositions();
 	}
@@ -554,48 +571,101 @@ void ASmashPawn::AutoTest(float Dt)
 	}
 }
 
-/** 灰色の箱と同じく、ありものの形を組んだ仮のヘリ。前が+X。 */
+AActor* ASmashPawn::SpawnMesh(UStaticMesh* Mesh)
+{
+	AStaticMeshActor* A = GetWorld()->SpawnActor<AStaticMeshActor>();
+	UStaticMeshComponent* C = A->GetStaticMeshComponent();
+	C->SetMobility(EComponentMobility::Movable);
+	C->SetStaticMesh(Mesh);
+	C->SetCollisionProfileName(TEXT("NoCollision"));
+	return A;
+}
+
+/** ヘリとミサイルの形を作る。前が+X。 */
 void ASmashPawn::MakeHeli()
 {
-	Heli = GetWorld()->SpawnActor<AActor>();
-	USceneComponent* Root = NewObject<USceneComponent>(Heli);
-	Heli->SetRootComponent(Root);
-	Root->RegisterComponent();
-	auto Pivot = [&](const FVector& P)
-	{
-		USceneComponent* C = NewObject<USceneComponent>(Heli);
-		C->SetupAttachment(Root); C->SetRelativeLocation(P); C->RegisterComponent();
-		return C;
-	};
-	auto Part = [&](USceneComponent* To, const TCHAR* Shape, const FVector& P, const FVector& Scale, const FLinearColor& Color, const FRotator& R = FRotator::ZeroRotator)
-	{
-		UStaticMeshComponent* C = NewObject<UStaticMeshComponent>(Heli);
-		C->SetupAttachment(To);
-		C->SetStaticMesh(LoadObject<UStaticMesh>(nullptr, *FString::Printf(TEXT("/Engine/BasicShapes/%s.%s"), Shape, Shape)));
-		UMaterialInstanceDynamic* M = UMaterialInstanceDynamic::Create(LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial")), Heli);
-		M->SetVectorParameterValue(TEXT("Color"), Color);
-		C->SetMaterial(0, M);
-		C->SetCollisionProfileName(TEXT("NoCollision"));
-		C->SetRelativeLocationAndRotation(P, R); C->SetRelativeScale3D(Scale);
-		C->RegisterComponent();
-	};
-	const FLinearColor Body(0.95f, 0.45f, 0.04f), Dark(0.05f, 0.06f, 0.08f), Glass(0.08f, 0.2f, 0.3f);
-	Part(Root, TEXT("Sphere"), FVector(0, 0, 0), FVector(5.6f, 2.8f, 2.8f), Body);
-	Part(Root, TEXT("Sphere"), FVector(150, 0, 20), FVector(2.9f, 2.4f, 2.2f), Glass);
-	Part(Root, TEXT("Cube"), FVector(-470, 0, 50), FVector(6, 0.6f, 0.7f), Body);
-	Part(Root, TEXT("Cube"), FVector(-770, 0, 120), FVector(1, 0.2f, 2.2f), Body);
-	Part(Root, TEXT("Cylinder"), FVector(0, 0, 170), FVector(0.35f, 0.35f, 1), Dark);
+	const FLinearColor Yellow(0.95f, 0.42f, 0.03f, 0.75f), White(0.85f, 0.84f, 0.80f, 0.7f), Dark(0.035f, 0.04f, 0.05f, 0.45f), Glass(0.02f, 0.06f, 0.09f, 1), Metal(0.30f, 0.31f, 0.33f, 0.6f), Red(0.75f, 0.05f, 0.03f, 0.7f);
+	FShape B;
+	// 胴体から尾まで
+	B.Body({ { 345, -30, 3, 3 }, { 335, -29, 42, 36 }, { 295, -22, 82, 74 }, { 225, -8, 114, 110 }, { 130, 6, 132, 136 }, { 20, 12, 136, 145 }, { -90, 14, 131, 138 }, { -185, 26, 106, 110 }, { -265, 44, 70, 70 }, { -350, 58, 42, 43 }, { -600, 80, 29, 30 }, { -800, 98, 20, 22 }, { -815, 99, 4, 4 } },
+		[&](const FVector& P, const FVector& N)
+		{
+			const bool bFront = P.X > 88 && P.Z > -52 + FMath::Max(0.0, 230 - P.X) * 0.28 && FMath::Abs(P.Y) > 7 && !(P.X > 168 && P.X < 184 && P.Z > 0);
+			const bool bRear = P.X < 62 && P.X > -92 && P.Z > 22 && P.Z < 108 && FMath::Abs(N.Y) > 0.5;
+			if (bFront || bRear) { return Glass; }
+			if (P.Z < -98) { return Dark; }
+			if (P.X < 330 && P.X > -700 && P.Z > -84 + (100 - P.X) * 0.13 && P.Z < -62 + (100 - P.X) * 0.13) { return White; }
+			return Yellow;
+		}, 48, 6, 2.3);
+	// 屋根のエンジン、排気口、軸
+	B.Body({ { 95, 140, 5, 5 }, { 80, 146, 48, 28 }, { 20, 152, 66, 44 }, { -110, 150, 66, 46 }, { -220, 128, 44, 34 }, { -290, 104, 10, 10 } },
+		[&](const FVector& P, const FVector&) { return P.X > 74 ? Dark : Yellow; }, 20, 4, 3);
 	for (int32 Side : { -1, 1 })
 	{
-		Part(Root, TEXT("Cube"), FVector(20, Side * 125, -200), FVector(4.6f, 0.2f, 0.2f), Dark);
-		Part(Root, TEXT("Cube"), FVector(20, Side * 105, -150), FVector(0.2f, 0.2f, 1), Dark);
-		Part(Root, TEXT("Cylinder"), FVector(60, Side * 190, -40), FVector(0.7f, 0.7f, 2.4f), Dark, FRotator(90, 0, 0));
+		B.Tube(FVector(-150, Side * 46, 168), FVector(-225, Side * 72, 182), 19, Metal, 23);
+		B.Tube(FVector(-222, Side * 71, 181.5), FVector(-226, Side * 72.4, 182.2), 18, Dark);
+		// 脚
+		B.Tube(FVector(-215, Side * 128, -222), FVector(215, Side * 128, -222), 9, Metal);
+		B.Tube(FVector(215, Side * 128, -222), FVector(275, Side * 128, -186), 9, Metal, 6);
+		for (double X : { 120.0, -110.0 }) { B.Tube(FVector(X, Side * 70, -105), FVector(X, Side * 128, -222), 8, Metal); }
+		// 横の翼とロケットの筒
+		B.Wing(FVector(5, Side * 110, -36), FVector(-5, Side * 200, -48), FVector::ForwardVector, 120, 90, 14, Yellow);
+		B.Body({ { 128, -58, 30, 30, Side * 200.0 }, { 126, -58, 38, 38, Side * 200.0 }, { -110, -58, 38, 38, Side * 200.0 }, { -150, -58, 16, 16, Side * 200.0 } },
+			[&](const FVector& P, const FVector& N) { return N.X > 0.9 ? Dark : P.X > 95 ? Red : White; }, 20, 3);
+		// 尾翼
+		B.Wing(FVector(-640, Side * 20, 86), FVector(-665, Side * 150, 88), FVector::ForwardVector, 85, 55, 9, Yellow);
+		B.Wing(FVector(-664, Side * 150, 50), FVector(-684, Side * 150, 135), FVector::ForwardVector, 62, 44, 8, White);
 	}
-	Rotor = Pivot(FVector(0, 0, 220));
-	Part(Rotor, TEXT("Cube"), FVector::ZeroVector, FVector(12, 0.5f, 0.08f), Dark);
-	Part(Rotor, TEXT("Cube"), FVector::ZeroVector, FVector(0.5f, 12, 0.08f), Dark);
-	TailRotor = Pivot(FVector(-770, 30, 150));
-	Part(TailRotor, TEXT("Cube"), FVector::ZeroVector, FVector(2.4f, 0.08f, 0.25f), Dark);
+	B.Wing(FVector(-765, 0, 85), FVector(-860, 0, 275), FVector::ForwardVector, 125, 70, 14, Yellow);
+	B.Wing(FVector(-847, 0, 249), FVector(-861, 0, 277), FVector::ForwardVector, 77, 69, 16, White);
+	B.Wing(FVector(-745, 0, 80), FVector(-790, 0, -20), FVector::ForwardVector, 90, 45, 11, Yellow);
+	B.Tube(FVector(-10, 0, 180), FVector(-10, 0, 232), 15, Metal, 12);
+
+	FShape R;
+	R.Tube(FVector(0, 0, -14), FVector(0, 0, 16), 34, Metal, 20);
+	for (int32 k = 0; k < 4; ++k)
+	{
+		const FVector D = FRotator(0, k * 90, 0).Vector(), C(-D.Y, D.X, 0.06);
+		R.Wing(D * 20, D * 520, C, 40, 40, 7, Dark);
+		R.Wing(D * 520, D * 610, C, 40, 34, 7, White);
+	}
+	FShape T;
+	T.Tube(FVector(0, -10, 0), FVector(0, 14, 0), 13, Metal);
+	for (int32 k = 0; k < 4; ++k)
+	{
+		const double A = k * PI / 2;
+		const FVector D(FMath::Cos(A), 0, FMath::Sin(A)), C(-D.Z, 0.15, D.X);
+		T.Wing(D * 8, D * 92, C, 19, 19, 4, Dark);
+		T.Wing(D * 92, D * 112, C, 19, 17, 4, Red);
+	}
+	// ミサイル
+	FShape M;
+	M.Body({ { 330, 0, 2, 2 }, { 315, 0, 11, 11 }, { 270, 0, 27, 27 }, { 205, 0, 40, 40 }, { 140, 0, 44, 44 }, { -230, 0, 44, 44 }, { -262, 0, 34, 34 }, { -268, 0, 24, 24 } },
+		[&](const FVector& P, const FVector& N) { return N.X < -0.9 ? Dark : P.X > 175 ? Red : P.X > 60 && P.X < 95 ? Yellow : P.X < -200 ? Metal : White; }, 20, 4);
+	for (int32 k = 0; k < 4; ++k)
+	{
+		const double A = PI / 4 + k * PI / 2;
+		const FVector D(0, FMath::Cos(A), FMath::Sin(A));
+		M.Wing(FVector(-185, 0, 0) + D * 38, FVector(-222, 0, 0) + D * 118, FVector::ForwardVector, 130, 62, 9, Red);
+		M.Wing(FVector(95, 0, 0) + D * 40, FVector(80, 0, 0) + D * 74, FVector::ForwardVector, 60, 28, 7, Red);
+	}
+	MissileMesh = M.Make(this);
+
+	Heli = GetWorld()->SpawnActor<AActor>();
+	auto Part = [&](USceneComponent* To, UStaticMesh* Mesh, const FVector& P)
+	{
+		UStaticMeshComponent* C = NewObject<UStaticMeshComponent>(Heli);
+		if (To) { C->SetupAttachment(To); } else { Heli->SetRootComponent(C); }
+		C->SetMobility(EComponentMobility::Movable);
+		C->SetStaticMesh(Mesh);
+		C->SetCollisionProfileName(TEXT("NoCollision"));
+		C->SetRelativeLocation(P);
+		C->RegisterComponent();
+		return C;
+	};
+	USceneComponent* Root = Part(nullptr, B.Make(this), FVector::ZeroVector);
+	Rotor = Part(Root, R.Make(this), FVector(-10, 0, 238));
+	TailRotor = Part(Root, T.Make(this), FVector(-815, 32, 170));
 
 	HeliPos = FVector(12500, 17500, 9000);
 	Aim = HeliRot = FRotator(-10, -120, 0);
@@ -661,9 +731,9 @@ void ASmashPawn::Explode(const FVector& P)
 		const FVector V = FMath::VRand();
 		Dust.Add(P + V * 300, V * FMath::FRandRange(700.f, 1900.f) + FVector(0, 0, 250), 600, FMath::FRandRange(900.f, 1700.f), 4.5f, 0.85f * Tuning.Dust, 0.6f); // 爆発の煙は少し暗い
 	}
-	const float Near = FMath::Clamp(9000.f / (float)FMath::Max(1.0, FVector::Dist(P, GetActorLocation())), 0.25f, 1.f);
+	const float Near = Loud(P);
 	Shake = FMath::Min(1.5f, Shake + Near);
-	Sound->Boom(Tuning.Volume * Near);
+	Sound->Play(ESmash::Boom, Tuning.Volume * Near, FMath::Lerp(1500.f, 16000.f, Near * Near)); // 遠いほどこもった音
 }
 
 void ASmashPawn::PlaceCamera(const FVector& P, FRotator R, float Real)
@@ -856,7 +926,7 @@ void ASmashPawn::TickHeli(APlayerController* PC, float Real)
 	// マウス操作では画面のどこでも撃てるように、ヘリを小さめ・下寄りに映す
 	HeliDist += (THeliDist - HeliDist) * (1 - FMath::Exp(-12 * Real));
 	const float Back = Mode == EMode::Keys ? 3600 : HeliDist;
-	const FVector Pivot = HeliPos + Up * (Mode == EMode::Keys ? 900 : 0.27f * Back);
+	const FVector Pivot = HeliPos + Up * (Mode == EMode::Keys ? 900 : 0.22f * Back);
 	FVector Cam = Pivot - Look * Back;
 	// 後ろにビルがあれば寄る。急に寄ったり離れたりすると酔うので、なめらかに変える
 	const float Pull = Trace(Pivot, Cam, T, true) ? FMath::Max(0.05f, T - 0.08f) : 1;
@@ -953,16 +1023,25 @@ void ASmashPawn::Tick(float Dt)
 	UpdateMissiles(Dt);
 	UpdateChain(Dt, Real);
 
-	// 部材が外れた数に合わせて、崩れる音を重ねる
-	CrunchTimer += Dt;
+	// 外れた部材と窓の数に合わせて、崩れる音・地響き・ガラスの音を重ねる
+	CrunchTimer += Real; RumbleTimer += Real;
 	if (CrunchTimer > 0.14f)
 	{
 		CrunchTimer = 0;
-		const int32 New = Now - LastReleased;
+		float New = Now - LastReleased, Panes = 0, Near = 0.25f;
 		LastReleased = Now;
-		const float Near = FMath::Clamp(9000.f / (float)FMath::Max(1.0, FVector::Dist(Tower->GetActorLocation(), GetActorLocation())), 0.25f, 1.f);
-		if (New >= 4) { Sound->Crunch(Tuning.Volume * Near * FMath::Clamp(FMath::Sqrt(New / 60.f), 0.15f, 0.9f)); }
+		for (ATower* X : Towers)
+		{
+			if (X->GlassBroken == 0 && !X->HasFallen()) { continue; }
+			Panes += X->GlassBroken * Loud(X->GetActorLocation());
+			if (X->GlassBroken) { Near = FMath::Max(Near, Loud(X->GetActorLocation())); }
+			X->GlassBroken = 0;
+		}
+		Rumble = FMath::Max(Rumble * 0.86f, FMath::Clamp(FMath::Sqrt(FMath::Max(0.f, New) / 90.f), 0.f, 1.f) * Near);
+		if (New >= 4) { Sound->Play(ESmash::Crunch, Tuning.Volume * Near * FMath::Clamp(FMath::Sqrt(New / 60.f), 0.15f, 0.9f)); }
+		if (Panes >= 1.5f) { Sound->Play(ESmash::Glass, Tuning.Volume * FMath::Clamp(FMath::Sqrt(Panes / 40.f), 0.15f, 0.8f)); }
 	}
+	if (RumbleTimer > 1.0f && Rumble > 0.08f) { RumbleTimer = 0; Sound->Play(ESmash::Rumble, Tuning.Volume * Rumble); }
 	Sound->Update(Real, FMath::GetMappedRangeValueClamped(FVector2f(0.2f, 1), FVector2f(0.5f, 1), Slow));
 
 	if (Mode == EMode::Orbit) { TickOrbit(PC, Real); } else { TickHeli(PC, Real); }

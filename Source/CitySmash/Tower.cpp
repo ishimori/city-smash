@@ -482,7 +482,7 @@ void ATower::Break(const TArray<int32>& Release, const TArray<int32>& Upper)
 	FPhysScene_Chaos* Scene = GetWorld()->GetPhysicsScene();
 	if (!Proxy || !Scene || Release.Num() == 0) { return; }
 	TArray<int32> Bones, UpperBones;
-	for (int32 e : Release) { Bones.Add(Elements[e].Bone); DustAt.Add(GetActorLocation() + FVector(Poses()[Elements[e].Bone].GetTranslation())); Elements[e].bReleased = true; Elements[e].bStanding = false; }
+	for (int32 e : Release) { Bones.Add(Elements[e].Bone); Broke(Elements[e], Poses()[Elements[e].Bone].GetTranslation()); Elements[e].bReleased = true; Elements[e].bStanding = false; }
 	for (int32 e : Upper) { UpperBones.Add(Elements[e].Bone); }
 	Chaos::FPhysicsSolver* Solver = Scene->GetSolver();
 	Solver->EnqueueCommandImmediate([Solver, Proxy, Bones, UpperBones]()
@@ -597,7 +597,7 @@ void ATower::ReadState()
 		if (E.Kind == EKind::Foundation) { continue; }
 		// 一度崩れ始めると残りは「内部のかたまり」に組み直される。その親が動かない種類なら、まだ地面とつながっている
 		const Chaos::EInternalClusterType Group = (Chaos::EInternalClusterType)DC->GetInternalClusterParentTypeAttribute()[E.Bone];
-		if (!DC->GetHasParent(E.Bone) && Group == Chaos::EInternalClusterType::None && !E.bReleased) { E.bReleased = true; DustAt.Add(GetActorLocation() + FVector(CS[E.Bone].GetTranslation())); }
+		if (!DC->GetHasParent(E.Bone) && Group == Chaos::EInternalClusterType::None && !E.bReleased) { E.bReleased = true; Broke(E, FVector3f(CS[E.Bone].GetTranslation())); }
 		if (Group == Chaos::EInternalClusterType::Dynamic) { E.bStanding = false; }
 		if (E.bStanding && (E.bReleased || FVector3f::DistSquared(CS[E.Bone].GetTranslation(), Type->RestCS[E.Bone].GetTranslation()) > 100)) { E.bStanding = false; }
 	}

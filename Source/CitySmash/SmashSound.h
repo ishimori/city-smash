@@ -2,23 +2,28 @@
 #include "Components/ActorComponent.h"
 #include "SmashSound.generated.h"
 
-/** 仮の音。素材は使わず、起動時に計算で作った波形を鳴らす。 */
+/** 発射・爆発・崩れる・地響き・倒れ始め（ぶつかり）・ガラス */
+enum class ESmash : uint8 { Launch, Boom, Crunch, Rumble, Thud, Glass, Num };
+
+/** 音。素材は使わず、起動時に計算で作った波形を鳴らす。種類ごとに少しずつ違う波形を持つ。 */
 UCLASS()
 class USmashSound : public UActorComponent
 {
 	GENERATED_BODY()
 public:
-	void Boom(float Volume) { Play(BoomPcm, Volume); }
-	void Crunch(float Volume) { Play(CrunchPcm, Volume); }
+	/** Cut=これより高い音を落とす（Hz。0で落とさない） */
+	void Play(ESmash Kind, float Volume, float Cut = 0);
 	/** スロー中は低く間のびした音にする */
 	void Update(float RealDt, float Pitch);
 	virtual void BeginPlay() override;
 
 private:
-	void Play(const TArray<int16>& Pcm, float Volume);
-	struct FVoice { float Left = 0, Jitter = 1; };
+	struct FVoice { ESmash Kind; float Left = 0, Jitter = 1, Volume = 0; };
+	void Drop(int32 i);
 	UPROPERTY() TArray<TObjectPtr<class UAudioComponent>> Playing;
+	UPROPERTY() TObjectPtr<UObject> Limiter;
 	TArray<FVoice> Voices;
-	TArray<int16> BoomPcm, CrunchPcm;
+	TArray<TArray<int16>> Pcm[(int32)ESmash::Num];
+	int32 Last[(int32)ESmash::Num] = {};
 	float CurrentPitch = 1;
 };

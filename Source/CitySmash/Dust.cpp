@@ -24,7 +24,7 @@ void FDust::Begin(UWorld* World)
 
 void FDust::Add(const FVector& Pos, const FVector& Vel, float Size, float Grow, float Life, float Amount, float Bright, float Hot)
 {
-	if (Puffs.Num() >= (Hot > 0 ? Max : Max - 120)) { return; }
+	if (Puffs.Num() >= (Hot > 0 ? Max : 400)) { return; }
 	FPuff P{ Pos, Vel, Size, Grow, Life * FMath::FRandRange(0.75f, 1.25f), Amount, Bright * FMath::FRandRange(0.88f, 1.08f), Hot };
 	P.Roll = FMath::FRandRange(-25.f, 25.f); P.Spin = FMath::FRandRange(-5.f, 5.f); P.Seed = FMath::FRandRange(0.f, 60.f);
 	Puffs.Add(P);

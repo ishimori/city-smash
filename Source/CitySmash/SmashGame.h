@@ -25,7 +25,7 @@ public:
 	virtual void Tick(float Dt) override;
 
 private:
-	struct FMissile { TObjectPtr<AActor> Actor; FVector Pos, Vel; float Life = 0; };
+	struct FMissile { TObjectPtr<AActor> Actor; FVector Pos, Vel; float Life = 0; FVector Trail = FVector::ZeroVector; };
 	void ResetTower();
 	void MakeTypes();
 	void MakeGround();
@@ -52,6 +52,8 @@ private:
 	void TickHeli(APlayerController* PC, float Real);
 	void TickOrbit(APlayerController* PC, float Real);
 	void PlaceCamera(const FVector& P, FRotator R, float Real);
+	AActor* SpawnMesh(class UStaticMesh* Mesh);
+	float Loud(const FVector& P) const;
 	AActor* SpawnShape(const TCHAR* Mesh, const FVector& Pos, const FVector& Scale, const FLinearColor& Color, bool bCollide);
 
 	UPROPERTY() TObjectPtr<class UCameraComponent> Camera;
@@ -61,6 +63,7 @@ private:
 	FString TypesKey;
 	UPROPERTY() TObjectPtr<class USmashSound> Sound;
 	UPROPERTY() TObjectPtr<AActor> Heli;
+	UPROPERTY() TObjectPtr<class UStaticMesh> MissileMesh;
 	UPROPERTY() TObjectPtr<USceneComponent> Rotor;
 	UPROPERTY() TObjectPtr<USceneComponent> TailRotor;
 	TSharedPtr<class STextBlock> Hint, Reticle;
@@ -89,7 +92,7 @@ private:
 	float Shake = 0, ShakeTime = 0;
 	float MouseWait = 0; FVector2D AutoMouse = FVector2D::ZeroVector;
 	float ChainTimer = 0; int32 Chain = 0; TSharedPtr<class STextBlock> Banner; float BannerLeft = 0;
-	int32 LastReleased = 0; float CrunchTimer = 0;
+	int32 LastReleased = 0; float CrunchTimer = 0, RumbleTimer = 0, Rumble = 0;
 
 	float Yaw = 65, Pitch = -8, Dist = 17000, TYaw = 65, TPitch = -8, TDist = 17000;
 	bool bPressed = false; float Dragged = 0; FVector2D LastMouse = FVector2D::ZeroVector, PressMouse = FVector2D::ZeroVector;

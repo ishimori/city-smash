@@ -1,80 +1,209 @@
 #include "SmashSound.h"
+#include "AudioMixerBlueprintLibrary.h"
 #include "Components/AudioComponent.h"
 #include "Kismet/GameplayStatics.h"
 #include "Sound/SoundWaveProcedural.h"
+#include "SubmixEffects/AudioMixerSubmixEffectDynamicsProcessor.h"
 
-static constexpr int32 Rate = 44100;
-
-/** 音割れしない大きさにそろえて16ビットにする */
-static TArray<int16> ToPcm(const TArray<float>& In)
+namespace
 {
-	float Peak = 1e-6f;
-	for (float V : In) { Peak = FMath::Max(Peak, FMath::Abs(V)); }
-	TArray<int16> Out; Out.Reserve(In.Num());
-	for (float V : In) { Out.Add((int16)(V / Peak * 30000)); }
-	return Out;
+	constexpr int32 Rate = 44100;
+	/** 種類ごとの音量と、同時に鳴らす数の上限。足し合わせて大きすぎる分は、最後の抑え（BeginPlay）が受け持つ */
+	struct FMix { float Gain; int32 Max; };
+	constexpr FMix Mix[(int32)ESmash::Num] = { { 0.8f, 3 }, { 1.7f, 4 }, { 0.9f, 5 }, { 0.9f, 3 }, { 1.2f, 3 }, { 0.85f, 4 } };
+
+	/** 低い音だけを通す（2段） */
+	struct FLow
+	{
+		float A = 0, B = 0;
+		float Run(float X, float Hz) { const float K = 1 - FMath::Exp(-2 * PI * Hz / Rate); A += (X - A) * K; B += (A - B) * K; return B; }
+	};
+
+	/** 大きさをそろえて16ビットにする */
+	TArray<int16> ToPcm(const TArray<float>& In)
+	{
+		float Peak = 1e-6f;
+		for (float V : In) { Peak = FMath::Max(Peak, FMath::Abs(V)); }
+		TArray<int16> Out; Out.Reserve(In.Num());
+		for (float V : In) { Out.Add((int16)(V / Peak * 30000)); }
+		return Out;
+	}
+
+	TArray<float> Silence(float Seconds) { TArray<float> S; S.SetNumZeroed(FMath::RoundToInt32(Rate * Seconds)); return S; }
+	/** 終わりがぷつっと切れないようにする */
+	void FadeOut(TArray<float>& S, float Seconds) { const int32 N = Rate * Seconds; for (int32 i = 0; i < N; ++i) { S[S.Num() - 1 - i] *= (float)i / N; } }
+	float Noise(FRandomStream& R) { return R.FRandRange(-1.f, 1.f); }
+
+	/** 雑音の粒を1つ足す */
+	void Grain(TArray<float>& S, FRandomStream& R, float At, float Hz, float Amp, float Fall, float Attack = 500)
+	{
+		FLow L; const int32 From = At * Rate, N = FMath::Min<int32>(S.Num() - From, Rate * 6 / Fall);
+		const float Level = Amp / FMath::Sqrt(FMath::Min(1.f, Hz / 4000)); // 低い粒も同じくらいの大きさに聞こえるように
+		for (int32 i = 0; i < N; ++i) { const float T = (float)i / Rate; S[From + i] += L.Run(Noise(R), Hz) * Level * FMath::Exp(-T * Fall) * (1 - FMath::Exp(-T * Attack)); }
+	}
+
+	/** 発射：しゅっと出て遠ざかる */
+	TArray<float> MakeLaunch(FRandomStream& R)
+	{
+		TArray<float> S = Silence(1.1f);
+		FLow Hi, Lo, Deep;
+		for (int32 i = 0; i < S.Num(); ++i)
+		{
+			const float T = (float)i / Rate, X = Noise(R), Top = 700 + 5200 * FMath::Exp(-T * 5);
+			const float Band = Hi.Run(X, Top) - Lo.Run(X, Top * 0.22f);
+			S[i] = (Band * 1.6f + Deep.Run(X, 130) * 7 * FMath::Exp(-T * 6)) * (1 - FMath::Exp(-T * 160)) * FMath::Exp(-T * 3.6f);
+		}
+		FadeOut(S, 0.2f);
+		return S;
+	}
+
+	/** 爆発：鋭い出だし、すぐにこもる雑音、下がっていく低い音、ビルに跳ね返るこだま */
+	TArray<float> MakeBoom(FRandomStream& R)
+	{
+		TArray<float> Dry = Silence(3.4f);
+		const float Low = R.FRandRange(50.f, 60.f), Drop = R.FRandRange(95.f, 130.f), Tail = R.FRandRange(1.9f, 2.5f);
+		FLow Body, Edge; double Phase = 0;
+		for (int32 i = 0; i < Dry.Num(); ++i)
+		{
+			const float T = (float)i / Rate, X = Noise(R);
+			Phase += 2 * PI * (Low + Drop * FMath::Exp(-T * 9)) / Rate;
+			const float Crack = (X - Edge.Run(X, 1400)) * FMath::Exp(-T * 42) * 1.3f;
+			const float Roar = Body.Run(Noise(R), 200 + 6500 * FMath::Exp(-T * 10)) * (3.2f + 5.5f * (1 - FMath::Exp(-T * 6))) * FMath::Exp(-T * Tail) * 1.25f;
+			const float Sub = FMath::Sin(Phase) * FMath::Exp(-T * 2.6f) * 1.25f;
+			Dry[i] = FMath::Tanh(2.2f * (Roar + Sub + Crack)) * (1 - FMath::Exp(-T * 1500)) * FMath::Exp(-T * 0.9f);
+		}
+		for (int32 k = 0; k < 9; ++k) { Grain(Dry, R, 0.25f + R.FRand() * 1.6f, R.FRandRange(300.f, 1800.f), 0.35f, 22); } // 降ってくる破片
+		TArray<float> S = Dry;
+		for (const FVector3f& E : { FVector3f(0.13f, 0.30f, 1500), FVector3f(0.31f, 0.22f, 900), FVector3f(0.52f, 0.15f, 600) })
+		{
+			FLow L; const int32 D = (E.X + R.FRandRange(-0.02f, 0.02f)) * Rate;
+			for (int32 i = D; i < S.Num(); ++i) { S[i] += L.Run(Dry[i - D], E.Z) * E.Y; }
+		}
+		FadeOut(S, 0.8f);
+		return S;
+	}
+
+	/** 崩れる：コンクリートが割れてぶつかる粒 */
+	TArray<float> MakeCrunch(FRandomStream& R)
+	{
+		TArray<float> S = Silence(1.7f);
+		for (int32 g = 0; g < 85; ++g) { Grain(S, R, R.FRand() * R.FRand() * 1.4f, 250 * FMath::Pow(12.f, R.FRand()), R.FRandRange(0.15f, 0.8f), R.FRandRange(16.f, 60.f)); }
+		for (int32 g = 0; g < 7; ++g) { Grain(S, R, R.FRand() * 1.1f, 7000, R.FRandRange(0.5f, 1.f), 110, 4000); } // ばきっという割れ
+		for (int32 g = 0; g < 6; ++g) { Grain(S, R, R.FRand() * 1.2f, 110, 0.9f, 12, 200); }
+		FadeOut(S, 0.4f);
+		return S;
+	}
+
+	/** 地響き：前後の音と重なって続いて聞こえるように、山なりの大きさにする */
+	TArray<float> MakeRumble(FRandomStream& R)
+	{
+		TArray<float> S = Silence(2.4f);
+		FLow Deep, Grit, Wobble;
+		for (int32 i = 0; i < S.Num(); ++i)
+		{
+			const float X = Noise(R), W = 1 + FMath::Clamp(Wobble.Run(Noise(R), 7) * 60, -0.6f, 0.9f);
+			S[i] = (Deep.Run(X, 150) * 6 + Grit.Run(X, 520) * 2.4f) * W * FMath::Square(FMath::Sin(PI * i / S.Num()));
+		}
+		return S;
+	}
+
+	/** 倒れ始め・ぶつかり：ずしんと沈む低い音 */
+	TArray<float> MakeThud(FRandomStream& R)
+	{
+		TArray<float> S = Silence(1.8f);
+		FLow L; double Phase = 0; const float Base = R.FRandRange(46.f, 56.f);
+		for (int32 i = 0; i < S.Num(); ++i)
+		{
+			const float T = (float)i / Rate;
+			Phase += 2 * PI * (Base + 55 * FMath::Exp(-T * 7)) / Rate;
+			S[i] = FMath::Tanh(1.8f * (FMath::Sin(Phase) * FMath::Exp(-T * 2.8f) + L.Run(Noise(R), 260) * 4.5f * FMath::Exp(-T * 5))) * (1 - FMath::Exp(-T * 250));
+		}
+		for (int32 g = 0; g < 14; ++g) { Grain(S, R, 0.03f + R.FRand() * 0.7f, R.FRandRange(300.f, 1500.f), 0.22f, 26); }
+		FadeOut(S, 0.5f);
+		return S;
+	}
+
+	/** ガラス：一斉に割れてから、ばらばらと降る */
+	TArray<float> MakeGlass(FRandomStream& R)
+	{
+		TArray<float> S = Silence(1.6f);
+		FLow L;
+		for (int32 i = 0; i < Rate / 4; ++i) { const float T = (float)i / Rate, X = Noise(R); S[i] += (X - L.Run(X, 3000)) * FMath::Exp(-T * 34) * 0.8f * (1 - FMath::Exp(-T * 2500)); }
+		for (int32 g = 0; g < 130; ++g)
+		{
+			const float At = FMath::Min(1.25f, -FMath::Loge(FMath::Max(0.01f, R.FRand())) * 0.28f), Hz = 2100 * FMath::Pow(4.2f, R.FRand());
+			const float Amp = (0.05f + 0.35f * FMath::Square(R.FRand())) * FMath::Exp(-At * 0.9f), Fall = R.FRandRange(22.f, 95.f);
+			const int32 From = At * Rate, N = FMath::Min<int32>(S.Num() - From, Rate * 6 / Fall);
+			const float W = 2 * PI * Hz / Rate, P = R.FRand() * 6;
+			for (int32 i = 0; i < N; ++i) { S[From + i] += (FMath::Sin(W * i + P) + 0.5f * FMath::Sin(W * 1.483f * i)) * Amp * FMath::Exp(-Fall * i / Rate); }
+		}
+		FadeOut(S, 0.3f);
+		return S;
+	}
 }
 
 void USmashSound::BeginPlay()
 {
 	Super::BeginPlay();
-	FRandomStream Rng(7);
+	const double T0 = FPlatformTime::Seconds();
+	FRandomStream R(7);
+	using FMaker = TArray<float> (*)(FRandomStream&);
+	const FMaker Makers[] = { MakeLaunch, MakeBoom, MakeCrunch, MakeRumble, MakeThud, MakeGlass };
+	for (int32 k = 0; k < (int32)ESmash::Num; ++k)
 	{
-		// 爆発：最初に鋭い音、すぐにこもっていく雑音＋下がっていく低い音
-		TArray<float> S; S.SetNumZeroed(Rate * 26 / 10);
-		float L1 = 0, L2 = 0; double Phase = 0;
-		for (int32 i = 0; i < S.Num(); ++i)
-		{
-			const float T = (float)i / Rate;
-			const float K = 1 - FMath::Exp(-2 * PI * (260 + 6500 * FMath::Exp(-T * 11)) / Rate);
-			L1 += (Rng.FRandRange(-1.f, 1.f) - L1) * K; L2 += (L1 - L2) * K;
-			Phase += 2 * PI * (42 + 90 * FMath::Exp(-T * 9)) / Rate;
-			const float Noise = L2 * (3.2f + 5 * (1 - FMath::Exp(-T * 6))) * FMath::Exp(-T * 2.3f);
-			const float Sub = FMath::Sin(Phase) * FMath::Exp(-T * 3.2f);
-			S[i] = FMath::Tanh(2.4f * (Noise + Sub)) * (1 - FMath::Exp(-T * 900)) * FMath::Clamp((2.6f - T) * 3, 0.f, 1.f);
-		}
-		BoomPcm = ToPcm(S);
+		for (int32 n = 0; n < 3; ++n) { Pcm[k].Add(ToPcm(Makers[k](R))); }
 	}
-	{
-		// 崩れる音：低い雑音の粒をばらばらに重ねる
-		TArray<float> S; S.SetNumZeroed(Rate * 18 / 10);
-		for (int32 g = 0; g < 70; ++g)
-		{
-			const int32 At = Rng.RandRange(0, S.Num() - Rate / 3);
-			const float Cut = Rng.FRandRange(180.f, 1400.f), Amp = Rng.FRandRange(0.2f, 1.f) * FMath::Sqrt(400 / Cut), Fall = Rng.FRandRange(14.f, 40.f);
-			const float K = 1 - FMath::Exp(-2 * PI * Cut / Rate);
-			float L1 = 0, L2 = 0;
-			for (int32 i = 0; i < Rate / 3; ++i)
-			{
-				const float T = (float)i / Rate;
-				L1 += (Rng.FRandRange(-1.f, 1.f) - L1) * K; L2 += (L1 - L2) * K;
-				S[At + i] += L2 / FMath::Sqrt(K) * Amp * FMath::Exp(-T * Fall) * (1 - FMath::Exp(-T * 500));
-			}
-		}
-		for (int32 i = 0; i < S.Num(); ++i) { S[i] *= FMath::Min(1.f, (float)(S.Num() - i) / Rate * 1.5f); }
-		CrunchPcm = ToPcm(S);
-	}
+	// 音が重なって大きくなりすぎたら、割れる前に抑える
+	USubmixEffectDynamicsProcessorPreset* Limit = NewObject<USubmixEffectDynamicsProcessorPreset>(this);
+	FSubmixEffectDynamicsProcessorSettings Set;
+	Set.DynamicsProcessorType = ESubmixEffectDynamicsProcessorType::Limiter;
+	Set.PeakMode = ESubmixEffectDynamicsPeakMode::Peak;
+	Set.ThresholdDb = -7; Set.Ratio = 20; Set.KneeBandwidthDb = 4; Set.LookAheadMsec = 10; Set.AttackTimeMsec = 1; Set.ReleaseTimeMsec = 160;
+	Limit->SetSettings(Set);
+	Limiter = Limit;
+	UAudioMixerBlueprintLibrary::AddMasterSubmixEffect(this, Limit);
+	UE_LOGF(LogTemp, Display, "SMASH sounds %.2fs", FPlatformTime::Seconds() - T0);
 }
 
-void USmashSound::Play(const TArray<int16>& Pcm, float Volume)
+void USmashSound::Drop(int32 i)
 {
-	if (Volume < 0.02f || Pcm.Num() == 0) { return; }
-	if (Playing.Num() >= 14)
+	if (Playing[i]) { Playing[i]->Stop(); Playing[i]->DestroyComponent(); }
+	Playing.RemoveAt(i); Voices.RemoveAt(i);
+}
+
+void USmashSound::Play(ESmash Kind, float Volume, float Cut)
+{
+	const int32 K = (int32)Kind;
+	if (Volume < 0.02f || Pcm[K].Num() == 0) { return; }
+	// 同じ種類が多すぎるときは、一番小さく聞こえているものと入れ替える
+	int32 Same = 0, Quiet = INDEX_NONE; float Least = 1e9f;
+	for (int32 i = 0; i < Voices.Num(); ++i)
 	{
-		if (Playing[0]) { Playing[0]->Stop(); Playing[0]->DestroyComponent(); }
-		Playing.RemoveAt(0); Voices.RemoveAt(0);
+		if (Voices[i].Kind != Kind) { continue; }
+		++Same;
+		const float Now = Voices[i].Volume * Voices[i].Left;
+		if (Now < Least) { Least = Now; Quiet = i; }
+	}
+	Last[K] = (Last[K] + FMath::RandRange(1, 2)) % 3; // 同じ波形を続けて鳴らさない
+	const TArray<int16>& Data = Pcm[K][Last[K]];
+	const float Seconds = (float)Data.Num() / Rate;
+	if (Same >= Mix[K].Max)
+	{
+		if (Least > Volume * Seconds) { return; }
+		Drop(Quiet);
 	}
 	USoundWaveProcedural* W = NewObject<USoundWaveProcedural>(this);
 	W->SetSampleRate(Rate);
 	W->NumChannels = 1;
-	W->Duration = (float)Pcm.Num() / Rate;
+	W->Duration = Seconds;
 	W->bLooping = false;
-	W->QueueAudio((const uint8*)Pcm.GetData(), Pcm.Num() * sizeof(int16));
+	W->QueueAudio((const uint8*)Data.GetData(), Data.Num() * sizeof(int16));
 	const float Jitter = FMath::FRandRange(0.88f, 1.12f); // 毎回同じ音に聞こえないように少し変える
-	if (UAudioComponent* C = UGameplayStatics::SpawnSound2D(this, W, Volume * 2.2f, Jitter * CurrentPitch, 0, nullptr, false, false))
+	if (UAudioComponent* C = UGameplayStatics::SpawnSound2D(this, W, Volume * Mix[K].Gain, Jitter * CurrentPitch, 0, nullptr, false, false))
 	{
+		if (Cut > 0) { C->SetLowPassFilterEnabled(true); C->SetLowPassFilterFrequency(Cut); }
 		Playing.Add(C);
-		Voices.Add({ (float)Pcm.Num() / Rate, Jitter });
+		Voices.Add({ Kind, Seconds, Jitter, Volume });
 	}
 }
 
@@ -85,12 +214,7 @@ void USmashSound::Update(float RealDt, float Pitch)
 	{
 		FVoice& V = Voices[i];
 		V.Left -= RealDt * V.Jitter * Pitch;
-		if (V.Left < -0.3f || !Playing[i])
-		{
-			if (Playing[i]) { Playing[i]->Stop(); Playing[i]->DestroyComponent(); }
-			Playing.RemoveAt(i); Voices.RemoveAt(i);
-			continue;
-		}
+		if (V.Left < -0.3f || !Playing[i]) { Drop(i); continue; }
 		Playing[i]->SetPitchMultiplier(V.Jitter * Pitch);
 	}
 }

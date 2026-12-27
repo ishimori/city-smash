@@ -7,6 +7,6 @@ public class CitySmash : ModuleRules
 		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
 		PublicDependencyModuleNames.AddRange(new string[] {
 			"Core", "CoreUObject", "Engine", "InputCore", "PhysicsCore", "Chaos",
-			"GeometryCollectionEngine", "Slate", "SlateCore", "RHI", "RenderCore" });
+			"GeometryCollectionEngine", "Slate", "SlateCore", "RHI", "RenderCore", "MeshDescription", "StaticMeshDescription", "AudioMixer" });
 	}
 }

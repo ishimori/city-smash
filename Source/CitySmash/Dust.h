@@ -16,7 +16,7 @@ public:
 	int32 Num() const { return Puffs.Num(); }
 
 private:
-	static constexpr int32 Max = 520;
+	static constexpr int32 Max = 640;
 	struct FPuff { FVector Pos, Vel; float Size, Grow, Life, Amount, Bright, Hot = 0, Age = 0, Roll = 0, Spin = 0, Seed = 0, Far = 0; bool bSpark = false; };
 	TArray<FPuff> Puffs;
 	TWeakObjectPtr<UInstancedStaticMeshComponent> Mesh;

@@ -4,12 +4,13 @@
 cd "$(dirname "$0")/.." || exit 1
 OUT="$(mktemp -d)"
 shot() { printf "%s,CurX,%s;%s,CurY,%s;%s,LeftMouseButton,1;%s,LeftMouseButton,0;" "$1" "$2" "$1" "$3" "$(echo "$1+0.1"|bc)" "$(echo "$1+0.2"|bc)"; }
-K="$(shot 1.5 0.5 0.5)$(shot 2 0.5 0.5)$(shot 3 0.25 0.5)$(shot 3.4 0.25 0.5)$(shot 4.4 0.75 0.5)$(shot 4.8 0.75 0.5)$(shot 6 0.35 0.45)$(shot 6.4 0.35 0.45)$(shot 8 0.6 0.45)$(shot 8.4 0.6 0.45)$(shot 14 0.3 0.4)$(shot 14.4 0.3 0.4)"
+K="$(shot 1.5 0.5 0.46)$(shot 2 0.5 0.46)$(shot 3 0.25 0.46)$(shot 3.4 0.25 0.46)$(shot 4.4 0.75 0.46)$(shot 4.8 0.75 0.46)$(shot 6 0.35 0.42)$(shot 6.4 0.35 0.42)$(shot 8 0.6 0.42)$(shot 8.4 0.6 0.42)$(shot 14 0.3 0.4)$(shot 14.4 0.3 0.4)"
 ./遊ぶ.command "-Seed=${1:-4}" "-ShotDir=$OUT" -Shots=21 "-Keys=$K" > /dev/null 2>&1 & P=$!
 ( sleep 60; kill $P 2>/dev/null ) > /dev/null 2>&1 & W=$!
-wait $P; CODE=$?; pkill -P $W 2>/dev/null; kill $W 2>/dev/null
+{ wait $P; CODE=$?; } 2>/dev/null; disown $W; pkill -P $W 2>/dev/null; kill $W 2>/dev/null
+CHAIN=$(grep -c "SMASH chain" ~/Library/Logs/CitySmash/CitySmash.log)
 # 起動直後と、撮影で止まる最後は除く
-grep "SMASH sec" ~/Library/Logs/CitySmash/CitySmash.log | sed 's/.*SMASH sec *//' | awk -v code=$CODE '
+grep "SMASH sec" ~/Library/Logs/CitySmash/CitySmash.log | sed 's/.*SMASH sec *//' | awk -v code=$CODE -v chain=$CHAIN '
 { s=$1; split($2,a,"="); for(i=3;i<=NF;i++){ split($i,b,"="); if(b[1]=="turn"&&s>1&&b[2]>t)t=b[2]; if(b[1]=="moving")m=b[2] }
   if(s>1&&s<21){ n++; if(a[2]>w){w=a[2];ws=s;wm=m} if(s<=3&&a[2]>i0)i0=a[2] } }
-END { printf "終了コード %d、測れた秒数 %d\n撃つ前後（2〜3秒目）: %.1fミリ秒（上限16）\n一番重い1秒: %.1fミリ秒（%d秒目、動く破片%d、上限25）\n視点の勝手な回転: %.1f度（上限0）\n", code,n,i0,w,ws,wm,t; exit !(code==0&&n>15&&w<=25&&i0<=16&&t==0) }' && echo "OK" || echo "上限を超えたか、測れていない"
+END { printf "終了コード %d、測れた秒数 %d、巻き込み %d棟（7棟より少ないと測定は無効）\n撃つ前後（2〜3秒目）: %.1fミリ秒（上限16）\n一番重い1秒: %.1fミリ秒（%d秒目、動く破片%d、上限25）\n視点の勝手な回転: %.1f度（上限0）\n", code,n,chain,i0,w,ws,wm,t; exit !(code==0&&n>15&&chain>=7&&w<=25&&i0<=16&&t==0) }' && echo "OK" || echo "上限を超えたか、測れていない"
