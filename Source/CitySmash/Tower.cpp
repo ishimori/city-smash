@@ -154,6 +154,7 @@ void FTuning::Load()
 	Get(TEXT("SlowRate"), SlowRate); SlowRate = FMath::Clamp(SlowRate, 0.02f, 1.f);
 	Get(TEXT("Shake"), Shake);
 	Get(TEXT("Volume"), Volume);
+	Get(TEXT("AutoSlow"), AutoSlow);
 }
 
 ATower::ATower()
@@ -598,6 +599,7 @@ void ATower::SnapFalling()
 		if (Num == 0 || Kick.Num() == 0) { Falling.RemoveAtSwap(i); continue; }
 		if (FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(Up / Num, -1.0, 1.0))) < G.Angle) { continue; }
 		Break(Kick, Upper);
+		++Snaps;
 		UE_LOGF(LogTemp, Display, "SMASH snap storey=%d", Mid);
 		Falling[i] = { G.Bottom, Mid - 1, G.Angle + Tuning.SnapAngle };
 		Falling.Add({ Mid + 1, G.Top, G.Angle + Tuning.SnapAngle * 0.7f });
@@ -636,6 +638,13 @@ bool ATower::Trace(const FVector& A, const FVector& B, float& OutT, bool bStandi
 		if (bWhole) { Test(E.Bone, E.Half); }
 	}
 	return OutT <= 1;
+}
+
+float ATower::StandingRatio() const
+{
+	int32 N = 0;
+	for (const FElement& E : Elements) { N += E.bStanding; }
+	return (float)N / FMath::Max(1, Elements.Num());
 }
 
 int32 ATower::NumReleased() const

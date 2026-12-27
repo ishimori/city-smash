@@ -13,7 +13,7 @@ public:
 	virtual void StartPlay() override;
 };
 
-/** ヘリを操縦して撃つ。Vでビルの周りを回るカメラに切り替わる。 */
+/** ヘリを飛ばして撃つ。ふだんはマウスだけで操作し、Vで眺めるカメラ・キーボード操縦に切り替わる。 */
 UCLASS()
 class ASmashPawn : public APawn
 {
@@ -30,7 +30,15 @@ private:
 	void UpdateMissiles(float Dt);
 	void AutoTest(float Dt);
 	void MakeHeli();
-	void SetHeliMode(bool bOn);
+	enum class EMode : uint8 { Mouse, Orbit, Keys };
+	void SetMode(EMode NewMode);
+	bool Cursor(APlayerController* PC, FVector2D& Out) const;
+	/** 視線が指している場所。建物なら true */
+	bool Pick(const FVector& From, const FVector& Dir, FVector& Out) const;
+	void FireAt(const FVector& Target, const FVector& Look);
+	/** それぞれの操作から、ヘリが進みたい速度を決める */
+	FVector SteerByKeys(APlayerController* PC, float Real);
+	FVector SteerByMouse(APlayerController* PC, float Real);
 	void Explode(const FVector& P);
 	void TickHeli(APlayerController* PC, float Real);
 	void TickOrbit(APlayerController* PC, float Real);
@@ -50,7 +58,13 @@ private:
 	TArray<FFlash> Flashes;
 	FTuning Tuning;
 
-	bool bHeli = true;
+	EMode Mode = EMode::Mouse;
+	UPROPERTY() TObjectPtr<AActor> Marker;           // 行き先の印
+	FVector Dest = FVector::ZeroVector; bool bMoving = false;
+	bool bTrack = true;                                // ビルを画面に入れ続ける（ドラッグすると外れ、ビルを撃つと戻る）
+	float HeliDist = 4600, THeliDist = 4600;
+	FVector2D AutoCursor = FVector2D(0.5, 0.5);
+	int32 SeenSnaps = 0; float AutoSlowLeft = 0, AutoSlowWait = 0;
 	FVector HeliPos = FVector::ZeroVector, HeliVel = FVector::ZeroVector;
 	FRotator Aim = FRotator::ZeroRotator, HeliRot = FRotator::ZeroRotator;
 	float Pod = 1;                 // 左右の発射口を交互に使う
