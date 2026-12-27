@@ -57,7 +57,11 @@ void FScoreBoard::Begin(const FString& InSaveFile, bool bInChallenge)
 		]);
 	View->AddViewportWidgetContent(
 		SNew(SBox).HAlign(HAlign_Right).VAlign(VAlign_Top).Padding(FMargin(28, 24)).Visibility(EVisibility::HitTestInvisible)
-		[ Button(SwitchButton, SwitchText, 16, TEXT("")) ]);
+		[
+			SNew(SVerticalBox)
+			+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Right)[ Button(SwitchButton, SwitchText, 16, TEXT("")) ]
+			+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Right).Padding(FMargin(0, 30, 0, 0))[ Button(CityButton, Label, 16, TEXT("ちがう街にする")) ]
+		]);
 	View->AddViewportWidgetContent(
 		SAssignNew(Panel, SBox).HAlign(HAlign_Center).VAlign(VAlign_Center).Visibility(EVisibility::Collapsed)
 		[
@@ -69,7 +73,8 @@ void FScoreBoard::Begin(const FString& InSaveFile, bool bInChallenge)
 				+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center)
 				[
 					SNew(SHorizontalBox)
-					+ SHorizontalBox::Slot().AutoWidth().Padding(8, 0)[ Button(AgainButton, Label, 22, TEXT("もう1回")) ]
+					+ SHorizontalBox::Slot().AutoWidth().Padding(8, 0)[ Button(AgainButton, Label, 22, TEXT("新しい街でもう1回")) ]
+					+ SHorizontalBox::Slot().AutoWidth().Padding(8, 0)[ Button(RetryButton, Label, 22, TEXT("同じ街でもう1回")) ]
 					+ SHorizontalBox::Slot().AutoWidth().Padding(8, 0)[ Button(FreeButton, Label, 22, TEXT("撃ち放題で続ける")) ]
 				]
 			]
@@ -125,9 +130,10 @@ FScoreBoard::EDo FScoreBoard::Under(const FVector2D& Pixel, const FVector2D& Scr
 	if (bDone)
 	{
 		if (DoneAge < 0.8f) { return EDo::None; } // 撃っている勢いで、出たばかりのボタンを押してしまわないように
-		return In(AgainButton) ? EDo::Challenge : In(FreeButton) ? EDo::Free : EDo::None;
+		return In(AgainButton) ? EDo::Challenge : In(RetryButton) ? EDo::Retry : In(FreeButton) ? EDo::Free : EDo::None;
 	}
 	for (int32 i = 0; i < Arms; ++i) { if (In(ArmButton[i])) { return (EDo)((int32)EDo::Arm + i); } }
+	if (CanMove() && In(CityButton)) { return EDo::NewCity; }
 	return In(SwitchButton) ? (bChallenge ? EDo::Free : EDo::Challenge) : EDo::None;
 }
 
@@ -163,6 +169,8 @@ void FScoreBoard::Tick(float Dt, float Real, const TArray<TObjectPtr<ATower>>& T
 	Paint(SwitchButton, !bDone && (Hover == EDo::Challenge || Hover == EDo::Free), false);
 	for (int32 i = 0; i < Arms; ++i) { Paint(ArmButton[i], (int32)Hover == (int32)EDo::Arm + i && Can((EWeapon)i), (int32)Weapon == i); }
 	Paint(AgainButton, bDone && Hover == EDo::Challenge, true);
+	Paint(CityButton, Hover == EDo::NewCity, false);
+	Paint(RetryButton, bDone && Hover == EDo::Retry, false);
 	Paint(FreeButton, bDone && Hover == EDo::Free, false);
 }
 
@@ -213,5 +221,6 @@ void FScoreBoard::Show()
 		ArmButton[i]->SetVisibility(bDone ? EVisibility::Hidden : EVisibility::HitTestInvisible);
 	}
 	SwitchButton->SetVisibility(bDone ? EVisibility::Hidden : EVisibility::HitTestInvisible);
+	CityButton->SetVisibility(CanMove() ? EVisibility::HitTestInvisible : EVisibility::Hidden);
 	Panel->SetVisibility(bDone ? EVisibility::HitTestInvisible : EVisibility::Collapsed);
 }

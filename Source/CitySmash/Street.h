@@ -18,6 +18,8 @@ public:
 	void Begin(UWorld* World);
 	/** 飛んだ物を元の場所へ戻す */
 	void Reset();
+	/** 公園の木を植え替える（At=敷地の中心） */
+	void SetParks(const TArray<FVector>& At);
 	void Kick(const FVector& P, double Radius, double Speed);
 	void Tick(float Dt);
 	int32 Num() const { return Things.Num(); }
@@ -30,4 +32,6 @@ private:
 	TArray<TWeakObjectPtr<UInstancedStaticMeshComponent>> Meshes;
 	TArray<FThing> Things;
 	TArray<int32> Moving;
+	static constexpr int32 PerPark = 11, MaxParks = 6;
+	int32 FirstPark = 0; // 公園用に取ってある木の、最初の番号
 };

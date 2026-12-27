@@ -28,7 +28,14 @@ public:
 
 private:
 	struct FMissile { TObjectPtr<AActor> Actor; FVector Pos, Vel; float Life = 0; FVector Trail = FVector::ZeroVector; bool bBomb = false, bMain = true; }; // bBomb=クラスターの子爆弾、bMain=下の階でも爆発する
+	/** 今の番号（CityNo）の街を建て直す */
 	void ResetTower();
+	int32 CityNo = -1, SeenCity = -1; // SeenCity=最後に建てた街
+	int32 NextCity() const;
+	/** 画面に大きく、しばらく出す */
+	void Announce(const FString& Words);
+	FString BannerText;
+	UPROPERTY() TArray<TObjectPtr<AActor>> Parks;
 	void MakeTypes();
 	void MakeGround();
 	static FVector Lot(int32 i);

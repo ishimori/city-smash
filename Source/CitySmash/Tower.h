@@ -57,6 +57,8 @@ public:
 	/** 外から見える面だけを1つにまとめた形。壊れていないビルはこれで描く */
 	UPROPERTY() TObjectPtr<class UStaticMesh> Shell;
 	int32 Floors = 22, BaysX = 4, BaysY = 4;
+	/** 部材が多すぎて、細かい計算では上限を超えるビル */
+	bool IsHuge() const { return Elements.Num() > 1600; }
 	FDesign Design;
 	TArray<FElement> Elements;
 	TArray<FTransform3f> RestCS;
@@ -76,6 +78,8 @@ public:
 	void Build(UTowerType* InType, const FTuning& InTuning);
 	/** 壊れるまでの間、代わりに描く形を決める */
 	void HideBehind(class UInstancedStaticMeshComponent* InShell, int32 InIndex);
+	/** 壁の色合い（0〜5） */
+	void Paint(int32 Shade);
 	virtual void Tick(float Dt) override;
 
 	/** 線分が最初に部材へ当たる位置（Tは0〜1）。座標はどれも世界座標 */

@@ -16,8 +16,11 @@ if not unreal.EditorAssetLibrary.does_asset_exist(P):
         return e
     def link(a, b, to, out=''):
         assert L.connect_material_expressions(a, out, b, to), (a.get_name(), b.get_name(), to)
-    # 返り値：色とガラスの度合い
+    # 返り値：色とガラスの度合い。Shade=1棟ごとの壁の色合い（0はもとの色。Layout.h の Shade）
     code = '''
+int sh = (int)(Shade + 0.5);
+float3 tint = sh == 1 ? float3(1.22, 1.16, 1.05) : sh == 2 ? float3(0.70, 0.73, 0.80) : sh == 3 ? float3(1.16, 0.80, 0.66) : sh == 4 ? float3(0.82, 0.96, 1.02) : sh == 5 ? float3(1.08, 1.0, 0.78) : float3(1, 1, 1);
+if (UV.x >= -1 && UV.x <= 15) Col *= tint;
 float2 w = max(fwidth(UV), 1e-4);
 if (UV.x > 15)  // 断面：砂利まじりの生のコンクリート
 {
@@ -45,7 +48,7 @@ float h = frac(sin((cell + 1) * 17.31 + Rnd * 311.7) * 43758.5453);
 float h2 = frac(h * 91.7);
 float up = saturate((y - lo) / (hi - lo));
 float3 g = lerp(float3(0.045, 0.10, 0.15), float3(0.16, 0.33, 0.44), up * 0.7 + h * 0.3); // 空を映したような濃淡
-if (st == 2) g = lerp(float3(0.07, 0.20, 0.27), float3(0.22, 0.45, 0.55), up * 0.35 + frac(Rnd * 7.3) * 0.65);
+if (st == 2) g = lerp(float3(0.07, 0.20, 0.27), float3(0.22, 0.45, 0.55), up * 0.35 + frac(Rnd * 7.3) * 0.65) * lerp(1, tint, 0.8);
 float blind = st == 2 || st == 4 ? 0 : step(0.8, h2) * smoothstep(0.75 - h * 0.5 - w.y, 0.75 - h * 0.5 + w.y, up);
 g = lerp(g, float3(0.62, 0.60, 0.54), blind * 0.75);
 g = lerp(g, float3(0.95, 0.68, 0.32), (st == 4 ? step(0.45, h) * (0.25 + 0.4 * up) : step(0.97, h) * 0.6)); // 明かりのついた部屋と店
@@ -70,7 +73,12 @@ return float4(lerp(wall, g, glass), glass * (1 - blind * 0.7));
 '''
     uv = node(unreal.MaterialExpressionTextureCoordinate)
     vc = node(unreal.MaterialExpressionVertexColor)
-    body = node(unreal.MaterialExpressionCustom, code=code, output_type=unreal.CustomMaterialOutputType.CMOT_FLOAT4, inputs=[pin(n) for n in ('UV', 'Col', 'Rnd')])
+    body = node(unreal.MaterialExpressionCustom, code=code, output_type=unreal.CustomMaterialOutputType.CMOT_FLOAT4, inputs=[pin(n) for n in ('UV', 'Col', 'Rnd', 'Shade')])
+    # 壊れる前は外側だけの形（1棟ずつの値0番）、壊れた後は本物（6番）から色合いを受け取る。使わないほうは0
+    shade = node(unreal.MaterialExpressionAdd)
+    link(node(unreal.MaterialExpressionPerInstanceCustomData, data_index=0, const_default_value=0.0), shade, 'A')
+    link(node(unreal.MaterialExpressionScalarParameter, parameter_name='Shade', default_value=0.0, use_custom_primitive_data=True, primitive_data_index=6), shade, 'B')
+    link(shade, body, 'Shade')
     link(uv, body, 'UV'); link(vc, body, 'Col'); link(vc, body, 'Rnd', 'A')
     rgb = node(unreal.MaterialExpressionComponentMask, r=True, g=True, b=True, a=False); link(body, rgb, '')
     glass = node(unreal.MaterialExpressionComponentMask, r=False, g=False, b=False, a=True); link(body, glass, '')

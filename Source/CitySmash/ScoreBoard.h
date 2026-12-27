@@ -8,7 +8,7 @@ class SWidget;
 /** 点数・残りの弾・結果の画面。崩れた部材の重さ1トンが1点。 */
 struct FScoreBoard
 {
-	enum class EDo : uint8 { None, Challenge, Free, Arm }; // Arm+n は、n番目の武器を選ぶ
+	enum class EDo : uint8 { None, Challenge, Free, Retry, NewCity, Arm }; // Challenge=新しい街で勝負、Retry=同じ街で勝負、NewCity=遊び方はそのままで街だけ変える、Arm+n は、n番目の武器を選ぶ
 	enum class EWeapon : uint8 { Missile, Laser, Cluster, Orbit, Num };
 	static constexpr int32 MaxAmmo = 30, Arms = (int32)EWeapon::Num;
 	/** 名前、これまでの合計がここに届くと30発勝負でも使える点数、1回の勝負で使える数（30発のうちに数える） */
@@ -38,6 +38,9 @@ private:
 	/** 今の遊び方で、その武器を選べるか */
 	bool Can(EWeapon W) const { return !bChallenge || (Total >= Arm[(int32)W].At && Left[(int32)W] > 0); }
 
+	/** 勝負の途中では、うっかり押さないように「ちがう街にする」を出さない */
+	bool CanMove() const { return !bDone && (!bChallenge || Ammo == MaxAmmo); }
+
 	FString SaveFile;
 	bool bChallenge = true, bDone = false;
 	EWeapon Weapon = EWeapon::Missile;
@@ -47,5 +50,5 @@ private:
 	float Timer = 0, GainAge = 9, Quiet = 0, Waited = 0, DoneAge = 0;
 	TSharedPtr<STextBlock> ScoreText, GainText, AmmoText, BestText, SwitchText, ResultText, NoteText, ArmText[Arms];
 	TSharedPtr<SWidget> Panel;
-	TSharedPtr<class SBorder> SwitchButton, AgainButton, FreeButton, ArmButton[Arms];
+	TSharedPtr<class SBorder> SwitchButton, AgainButton, RetryButton, FreeButton, CityButton, ArmButton[Arms];
 };

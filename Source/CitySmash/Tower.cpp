@@ -535,6 +535,8 @@ void ATower::HideBehind(UInstancedStaticMeshComponent* InShell, int32 InIndex)
 	Comp->SetVisibility(false);
 }
 
+void ATower::Paint(int32 Shade) { Comp->SetCustomPrimitiveDataFloat(6, Shade); }
+
 void ATower::Warm(bool bOn) { if (ShellIndex != INDEX_NONE) { Comp->SetVisibility(bOn); } }
 
 void ATower::Reveal()

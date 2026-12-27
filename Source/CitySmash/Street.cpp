@@ -170,6 +170,8 @@ void FStreet::Begin(UWorld* World)
 		const double Y = City::RowY(R) + Dy;
 		Put(Trees[Rng.RandHelper(2)], Level(Side * 1010, Y), Rng.FRandRange(0.f, 360.f), TreeHalf, 0.45f, 0.75);
 	}
+	FirstPark = Things.Num();
+	for (int32 i = 0; i < PerPark * MaxParks; ++i) { Put(Trees[i % 2], FVector(0, 0, -50000), 0, TreeHalf, 0.45f); }
 	UE_LOGF(LogTemp, Display, "SMASH street things=%d", Things.Num());
 }
 
@@ -183,6 +185,26 @@ void FStreet::Reset()
 	}
 	Moving.Reset();
 	Kicked = 0;
+}
+
+void FStreet::SetParks(const TArray<FVector>& At)
+{
+	FRandomStream Rng(At.Num() ? (int32)(At[0].X + At[0].Y * 3) : 1);
+	for (int32 i = 0; i < PerPark * MaxParks; ++i)
+	{
+		FThing& T = Things[FirstPark + i];
+		FVector P(0, 0, -50000);
+		if (At.IsValidIndex(i / PerPark))
+		{
+			// 池を避けて、まわりに植える
+			const double A = (i % PerPark + Rng.FRandRange(-0.3f, 0.3f)) * 2 * PI / PerPark;
+			P = At[i / PerPark] + FVector(FMath::Cos(A) * 1120, FMath::Sin(A) * 820, 10);
+		}
+		const double Scale = Rng.FRandRange(0.8f, 1.3f);
+		T.Half = TreeHalf * Scale;
+		T.Home = T.Now = FTransform(FRotator(0, Rng.FRandRange(0.f, 360.f), 0).Quaternion(), P + FVector(0, 0, T.Half.Z), FVector(Scale));
+		if (Meshes[T.Mesh].IsValid()) { Meshes[T.Mesh]->UpdateInstanceTransform(T.Index, T.Now, true, true, true); }
+	}
 }
 
 void FStreet::Kick(const FVector& P, double Radius, double Speed)

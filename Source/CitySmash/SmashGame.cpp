@@ -1,4 +1,5 @@
 #include "SmashGame.h"
+#include "Layout.h"
 #include "City.h"
 #include "Shapes.h"
 #include "SmashSound.h"
@@ -151,6 +152,7 @@ void ASmashPawn::BeginPlay()
 		UE_LOGF(LogTemp, Display, "SMASH score file: %ls", *File);
 		Board.Begin(File, !FParse::Param(Cmd, TEXT("Free")));
 	}
+	CityNo = NextCity();
 	ResetTower();
 
 	if (GEngine && GEngine->GameViewport)
@@ -316,14 +318,46 @@ void ASmashPawn::MakeTypes()
 		// 6 低い店と住まい
 		{ 6, 4, 3, FLinearColor(0.27f, 0.12f, 0.07f), 1, {}, { { EForm::Tank, { -450, 200 }, Tank }, { EForm::Hut, { 400, -150 }, Unit } } },
 		// 7 白い板のようなビル
-		{ 20, 5, 2, FLinearColor(0.62f, 0.62f, 0.60f), 0, {}, { { EForm::Hut, { 300, 0 }, Hut }, { EForm::Hut, { -500, 100 }, Unit } }, false } };
+		{ 20, 5, 2, FLinearColor(0.62f, 0.62f, 0.60f), 0, {}, { { EForm::Hut, { 300, 0 }, Hut }, { EForm::Hut, { -500, 100 }, Unit } }, false },
+		// 8 ひときわ高い段々の塔
+		{ 36, 4, 4, FLinearColor(0.52f, 0.47f, 0.40f), 3, { { 12, 0, 1 }, { 23, 1, 1 } }, { { EForm::Spire, { 0, 0 }, FVector(330, 330, 1100) } } },
+		// 9 黒っぽいガラスの板
+		{ 24, 5, 2, FLinearColor(0.09f, 0.07f, 0.055f), 2, {}, { { EForm::Hut, { 0, 0 }, FVector(700, 280, 130) } }, false },
+		// 10 石造りの中くらい
+		{ 10, 5, 4, FLinearColor(0.60f, 0.54f, 0.44f), 3, { { 8, 1, 1 } }, { { EForm::Hut, { 200, 0 }, Hut } } },
+		// 11 青緑のガラスの段々
+		{ 18, 4, 4, FLinearColor(0.10f, 0.23f, 0.22f), 2, { { 10, 1, 1 } }, { { EForm::Hut, { 0, 0 }, FVector(300, 300, 130) } }, false },
+		// 12 れんがの低い集合住宅
+		{ 5, 5, 3, FLinearColor(0.42f, 0.16f, 0.09f), 1, {}, { { EForm::Tank, { 700, -200 }, Tank }, { EForm::Hut, { -400, 100 }, Unit } } },
+		// 13 細い住まい
+		{ 8, 3, 3, FLinearColor(0.52f, 0.44f, 0.33f), 1, {}, { { EForm::Tank, { -200, 200 }, Tank }, { EForm::Hut, { 300, -250 }, Unit } } },
+		// 14 街で一番大きい、段々の巨大なビル（いつも軽い崩れ方にする。UTowerType::IsHuge）
+		{ 36, 5, 4, FLinearColor(0.57f, 0.50f, 0.40f), 3, { { 17, 1, 0 }, { 28, 1, 1 } }, { { EForm::Hut, { 0, 0 }, FVector(520, 330, 260) } } } };
 	for (const FDesign& D : Designs)
 	{
 		UTowerType* T = NewObject<UTowerType>(this);
 		T->Make(Tuning, D);
+		UE_LOGF(LogTemp, Display, "SMASH made type=%d elements=%d tons=%.0f", Types.Num(), T->Elements.Num(), T->Above[0] / 1000);
 		Types.Add(T);
 	}
 	UE_LOGF(LogTemp, Display, "SMASH types %.2fs", FPlatformTime::Seconds() - T0);
+}
+
+int32 ASmashPawn::NextCity() const
+{
+	// 自動確認では、指定がなければ今までと同じ街。続けて変えるときは次の番号
+	const TCHAR* Cmd = FCommandLine::Get(); // bAuto は最初の街を建てた後に決まるので、ここでは引数を見る
+	FString Skip; int32 Fixed = 0;
+	const bool bGiven = FParse::Value(Cmd, TEXT("-City="), Fixed);
+	if (bGiven || FParse::Value(Cmd, TEXT("-Keys="), Skip) || FParse::Value(Cmd, TEXT("-Auto="), Skip) || FParse::Value(Cmd, TEXT("-Shots="), Skip)) { return CityNo < 0 ? Fixed : CityNo + 1; }
+	int32 No = 0;
+	do { No = 1 + (int32)(FDateTime::Now().GetTicks() / 10 % 1000003) ^ FMath::RandHelper(1 << 16); } while (No <= 0 || No % FLayout::Themes == CityNo % FLayout::Themes); // 続けて同じ性格の街にしない
+	return No;
+}
+
+void ASmashPawn::Announce(const FString& Words)
+{
+	BannerText = Words; BannerLeft = 3.5f;
 }
 
 void ASmashPawn::ResetTower()
@@ -346,22 +380,16 @@ void ASmashPawn::ResetTower()
 	Tuning = FTuning();
 	Tuning.Load();
 	MakeTypes();
-	// 真ん中ほど高く、海沿いと端は低く。同じ型は隣り合わせにしない。並びは毎回同じ
-	int32 Plan[City::Rows * City::Cols];
-	FRandomStream Lay(5);
-	for (int32 i = 0; i < (int32)UE_ARRAY_COUNT(Plan); ++i)
+	TArray<double> Tons;
+	for (const UTowerType* T : Types) { Tons.Add(FMath::RoundToDouble(T->Above[0] / 1000)); }
 	{
-		static const int32 Tall[] = { 0, 1, 5, 4 }, Mid[] = { 3, 4, 7, 2 }, Low[] = { 2, 6, 3, 6 };
-		const int32 C = i % City::Cols, R = i / City::Cols;
-		const float High = 1.15f - FMath::Abs(C - (City::Cols - 1) * 0.5f) / City::Cols * 1.3f - (R == 0 ? 0.6f : R == 1 ? 0.25f : 0) + Lay.FRandRange(-0.35f, 0.35f);
-		for (int32 Try = 0; Try < 8; ++Try)
-		{
-			const int32 k = Lay.RandHelper(4);
-			Plan[i] = High > 0.75f ? Tall[k] : High > 0.4f ? Mid[k] : Low[k];
-			if ((C == 0 || Plan[i - 1] != Plan[i]) && (R == 0 || Plan[i - City::Cols] != Plan[i])) { break; }
-		}
+		static bool bFirst = true; int32 Many = 0;
+		if (bFirst && FParse::Value(FCommandLine::Get(), TEXT("-CityCheck="), Many)) { FLayout::Check(Many, Tons); }
+		bFirst = false;
 	}
-	int32 Num = UE_ARRAY_COUNT(Plan);
+	const FLayout Map = FLayout::Make(CityNo, Tons);
+	const TArray<int32>& Plan = Map.Type;
+	int32 Num = Plan.Num();
 	FParse::Value(FCommandLine::Get(), TEXT("-Towers="), Num);
 	City::ClearRubble();
 	ATower::All.Reset();
@@ -375,27 +403,58 @@ void ASmashPawn::ResetTower()
 		C->SetMobility(EComponentMobility::Movable);
 		C->SetStaticMesh(T->Shell);
 		C->SetCollisionProfileName(TEXT("NoCollision"));
+		C->SetNumCustomDataFloats(1); // 壁の色合い
 		C->RegisterComponent();
 		Shells.Add(C);
 	}
 	const bool bShell = !FParse::Param(FCommandLine::Get(), TEXT("NoShell")); // 確認用：はじめから本物だけで描く
-	for (int32 k = 0; k < (int32)UE_ARRAY_COUNT(Plan); ++k)
+	for (int32 k = 0; k < Plan.Num(); ++k)
 	{
 		// 見始めるビル（坂の一番上の列）から順に建てる
-		const int32 i = (k + City::Rows * City::Cols - City::Cols / 2 + 1) % UE_ARRAY_COUNT(Plan);
-		if (k >= Num) { break; }
+		const int32 i = (k + City::Rows * City::Cols - City::Cols / 2 + 1) % Plan.Num();
+		if (Towers.Num() >= Num) { break; }
+		if (Plan[i] == FLayout::Park) { continue; }
 		ATower* T = GetWorld()->SpawnActor<ATower>(Lot(i), FRotator::ZeroRotator);
 		T->Build(Types[Plan[i]], Tuning);
-		if (bShell) { T->HideBehind(Shells[Plan[i]], Shells[Plan[i]]->AddInstance(FTransform(Lot(i)), true)); }
+		T->Paint(Map.Shade[i]);
+		if (bShell)
+		{
+			UInstancedStaticMeshComponent* C = Shells[Plan[i]];
+			const int32 n = C->AddInstance(FTransform(Lot(i)), true);
+			C->SetCustomDataValue(n, 0, Map.Shade[i], true);
+			T->HideBehind(C, n);
+		}
 		Towers.Add(T);
 		ATower::All.Add(T);
 	}
 	Tower = Towers[0];
+	// 公園：芝と池と木
+	for (AActor* A : Parks) { if (A) { A->Destroy(); } }
+	Parks.Reset();
+	TArray<FVector> Green;
+	for (int32 i = 0; i < Plan.Num(); ++i)
+	{
+		if (Plan[i] != FLayout::Park) { continue; }
+		const FVector P = Lot(i);
+		Green.Add(P);
+		Parks.Add(SpawnShape(TEXT("/Engine/BasicShapes/Cube.Cube"), P + FVector(0, 0, 14), FVector(28.6, 21.8, 0.1), FLinearColor(0.20f, 0.36f, 0.13f), false));
+		Parks.Add(SpawnShape(TEXT("/Engine/BasicShapes/Cylinder.Cylinder"), P + FVector(i % 2 ? 250 : -250, 60, 18), FVector(10, 6.5, 0.1), FLinearColor(0.06f, 0.30f, 0.42f), false));
+	}
+	Street.SetParks(Green);
 	LastReleased = 0; Rumble = 0;
 	SeenSnaps = 0; AutoSlowLeft = AutoSlowWait = 0;
 	bTrack = true;
 	Chain = 0; BannerLeft = 0;
 	Board.Reset();
+	if (CityNo != SeenCity && CityNo > 0)
+	{
+		// 新しい街は、どこに高いビルがあるか見渡せる高さから始める
+		HeliPos = FVector(11000, City::RowY(City::Rows - 1) + 13500, 13500 + (City::Rows - 1) * City::Step);
+		Aim = HeliRot = FRotator(-19, -117, 0);
+		HeliVel = FVector::ZeroVector; bMoving = false;
+		Announce(Map.Name);
+	}
+	SeenCity = CityNo;
 	// 建て直した壁の中に閉じ込められないように、ビルの外へ出す
 	for (ATower* T : Towers)
 	{
@@ -404,7 +463,7 @@ void ASmashPawn::ResetTower()
 			HeliPos.Z = T->GetActorLocation().Z + T->Height() + 1200; HeliVel = FVector::ZeroVector;
 		}
 	}
-	UE_LOGF(LogTemp, Display, "SMASH reset towers=%d %.2fs", Towers.Num(), FPlatformTime::Seconds() - T0);
+	UE_LOGF(LogTemp, Display, "SMASH reset city=%d %ls towers=%d %.2fs", CityNo, Map.Name, Towers.Num(), FPlatformTime::Seconds() - T0);
 }
 
 bool ASmashPawn::Trace(const FVector& A, const FVector& B, float& OutT, bool bStandingOnly, ATower** Which) const
@@ -932,6 +991,7 @@ int32 ASmashPawn::NumBusy() const
 void ASmashPawn::UpdateChain(float Dt, float Real)
 {
 	BannerLeft -= Real;
+	if (Banner && !BannerText.IsEmpty()) { Banner->SetText(FText::FromString(BannerText)); BannerText.Reset(); }
 	if (Banner) { Banner->SetVisibility(BannerLeft > 0 ? EVisibility::HitTestInvisible : EVisibility::Collapsed); }
 	for (ATower* X : Towers)
 	{
@@ -1157,9 +1217,9 @@ void ASmashPawn::SetMode(EMode NewMode)
 	HeliVel = FVector::ZeroVector;
 	if (Mode == EMode::Orbit) { TYaw = Yaw = HeliPos.Rotation().Yaw; } // ヘリのいる方角から眺め始める
 	if (Hint) { Hint->SetText(FText::FromString(
-		Mode == EMode::Mouse ? TEXT("左クリック：ミサイル　　右クリック：そちらへ飛ぶ　　左ドラッグ：見回す　　スクロール：寄る・引く　　R：元に戻す　　V：操作を切り替える　　Esc：終了") :
-		Mode == EMode::Orbit ? TEXT("【眺める】クリック：ミサイル　　ドラッグ：回る　　スクロール：寄る・引く　　スペース：スロー　　R：元に戻す　　V：操作を切り替える　　Esc：終了") :
-		TEXT("【キーボード】マウス：狙う　　クリック：ミサイル　　W A S D：移動　　E / Q：上昇 / 下降　　スペース：スロー　　R：元に戻す　　V：操作を切り替える　　Esc：終了"))); }
+		Mode == EMode::Mouse ? TEXT("左クリック：ミサイル　　右クリック：そちらへ飛ぶ　　左ドラッグ：見回す　　スクロール：寄る・引く　　R：同じ街でやり直す　　V：操作を切り替える　　Esc：終了") :
+		Mode == EMode::Orbit ? TEXT("【眺める】クリック：ミサイル　　ドラッグ：回る　　スクロール：寄る・引く　　スペース：スロー　　R：同じ街でやり直す　　V：操作を切り替える　　Esc：終了") :
+		TEXT("【キーボード】マウス：狙う　　クリック：ミサイル　　W A S D：移動　　E / Q：上昇 / 下降　　スペース：スロー　　R：同じ街でやり直す　　V：操作を切り替える　　Esc：終了"))); }
 	if (Reticle) { Reticle->SetVisibility(Mode == EMode::Keys ? EVisibility::HitTestInvisible : EVisibility::Collapsed); }
 	APlayerController* PC = GetWorld()->GetFirstPlayerController();
 	if (!PC) { return; }
@@ -1527,8 +1587,9 @@ void ASmashPawn::Tick(float Dt)
 			bUiClick = true;
 			UE_LOGF(LogTemp, Display, "SMASH button %d", (int32)Hover);
 			if (Hover >= FScoreBoard::EDo::Arm) { Board.Pick((FScoreBoard::EWeapon)((int32)Hover - (int32)FScoreBoard::EDo::Arm)); }
-			else { Board.SetChallenge(Hover == FScoreBoard::EDo::Challenge); }
-			if (Hover == FScoreBoard::EDo::Challenge) { ResetTower(); } // 撃ち放題は、今の街のまま続ける
+			else if (Hover != FScoreBoard::EDo::NewCity) { Board.SetChallenge(Hover != FScoreBoard::EDo::Free); }
+			if (Hover == FScoreBoard::EDo::Challenge || Hover == FScoreBoard::EDo::NewCity) { CityNo = NextCity(); }
+			if (Hover < FScoreBoard::EDo::Arm && Hover != FScoreBoard::EDo::Free) { ResetTower(); } // 撃ち放題は、今の街のまま続ける
 		}
 	}
 	// 倒れるビルが空中で折れた瞬間に、自動で少しの間スローにする

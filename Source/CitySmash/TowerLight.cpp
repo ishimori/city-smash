@@ -51,6 +51,7 @@ double ATower::CostLight = 0, ATower::CostTick = 0;
 
 bool ATower::Crowded(int32 Spare) const
 {
+	if (Type->IsHuge()) { return true; }
 	int32 Busy = 0, Moving = 0, Around = 0;
 	for (const ATower* T : All) { if (T != this) { Busy += T->IsBusy(); Moving += T->NumMoving(); Around += T->bLight && T->bMoving; } }
 	// まわりで何棟も崩れている最中に細かい計算の1棟（破片2,000個以上）が重なると、上限を超える
