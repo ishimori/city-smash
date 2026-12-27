@@ -10,7 +10,7 @@ namespace
 	constexpr int32 Rate = 44100;
 	/** 種類ごとの音量と、同時に鳴らす数の上限。足し合わせて大きすぎる分は、最後の抑え（BeginPlay）が受け持つ */
 	struct FMix { float Gain; int32 Max; };
-	constexpr FMix Mix[(int32)ESmash::Num] = { { 0.8f, 3 }, { 1.7f, 4 }, { 0.9f, 5 }, { 0.9f, 3 }, { 1.2f, 3 }, { 0.85f, 4 }, { 1.1f, 2 } };
+	constexpr FMix Mix[(int32)ESmash::Num] = { { 0.8f, 3 }, { 1.7f, 4 }, { 0.9f, 5 }, { 0.9f, 3 }, { 1.2f, 3 }, { 0.85f, 4 }, { 1.1f, 2 }, { 0.6f, 2 } };
 
 	/** 低い音だけを通す（2段） */
 	struct FLow
@@ -141,6 +141,29 @@ namespace
 		return S;
 	}
 
+	/** 降ってくる音：ぱぱぱっと分かれて、いくつもの笛がヒューーッと下がっていく */
+	TArray<float> MakeFall(FRandomStream& R)
+	{
+		TArray<float> S = Silence(2.4f);
+		for (int32 k = 0; k < 6; ++k) { Grain(S, R, 0.045f * k + R.FRandRange(0.f, 0.02f), 2600, 0.5f, 38); }
+		for (int32 k = 0; k < 7; ++k)
+		{
+			const float Top = R.FRandRange(1500.f, 2300.f), End = Top * R.FRandRange(0.30f, 0.42f), Long = R.FRandRange(1.2f, 2.1f), At = 0.06f * k, Wave = R.FRandRange(5.f, 9.f);
+			double P = R.FRand();
+			for (int32 i = At * Rate; i < S.Num(); ++i)
+			{
+				const float T = (float)i / Rate - At, U = T / Long;
+				if (U >= 1) { break; }
+				P += (End + (Top - End) * FMath::Pow(1 - U, 1.3f)) * (1 + 0.012f * FMath::Sin(2 * PI * Wave * T)) / Rate;
+				S[i] += FMath::Sin(2 * PI * P) * 0.11f * FMath::Min(1.f, T * 12) * FMath::Min(1.f, (1 - U) * 8) * (0.5f + 0.5f * U);
+			}
+		}
+		FLow Hi, Lo;
+		for (int32 i = 0; i < S.Num(); ++i) { const float T = (float)i / Rate, X = Noise(R); S[i] += (Hi.Run(X, 2600 - 700 * T) - Lo.Run(X, 700)) * 0.25f * FMath::Min(1.f, T * 1.5f); }
+		FadeOut(S, 0.4f);
+		return S;
+	}
+
 	/** レーザー：ビューーーンと鳴り続け（光が出ている1.6秒）、低くなりながら遠くへ響いて消える */
 	TArray<float> MakeLaser(FRandomStream& R)
 	{
@@ -178,7 +201,7 @@ void USmashSound::BeginPlay()
 	const double T0 = FPlatformTime::Seconds();
 	FRandomStream R(7);
 	using FMaker = TArray<float> (*)(FRandomStream&);
-	const FMaker Makers[] = { MakeLaunch, MakeBoom, MakeCrunch, MakeRumble, MakeThud, MakeGlass, MakeLaser };
+	const FMaker Makers[] = { MakeLaunch, MakeBoom, MakeCrunch, MakeRumble, MakeThud, MakeGlass, MakeLaser, MakeFall };
 	for (int32 k = 0; k < (int32)ESmash::Num; ++k)
 	{
 		for (int32 n = 0; n < 3; ++n) { Pcm[k].Add(ToPcm(Makers[k](R))); }

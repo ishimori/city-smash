@@ -12,6 +12,7 @@
 #include "Widgets/Text/STextBlock.h"
 
 static const FLinearColor White(1, 1, 1), Orange(1, 0.55f, 0.1f), Pale(0.75f, 0.80f, 0.85f);
+const FScoreBoard::FArm FScoreBoard::Arm[] = { { TEXT("ミサイル"), 0, MaxAmmo }, { TEXT("レーザー"), 1000000, 3 }, { TEXT("クラスター爆弾"), 2500000, 2 } };
 static FText Num(int64 N, const TCHAR* Unit) { return FText::FromString(FText::AsNumber(N).ToString() + Unit); }
 
 void FScoreBoard::Begin(const FString& InSaveFile, bool bInChallenge)
@@ -36,6 +37,8 @@ void FScoreBoard::Begin(const FString& InSaveFile, bool bInChallenge)
 		return SAssignNew(Out, SBorder).BorderImage(&Plate).Padding(FMargin(20, 9)).HAlign(HAlign_Center)[ Text(Words, TEXT("Bold"), Size, White, First) ];
 	};
 	TSharedPtr<STextBlock> Label;
+	const TSharedRef<SVerticalBox> Rack = SNew(SVerticalBox);
+	for (int32 i = 0; i < Arms; ++i) { Rack->AddSlot().AutoHeight().HAlign(HAlign_Left).Padding(FMargin(0, i ? 14 : 12, 0, 0))[ Button(ArmButton[i], ArmText[i], 18, Arm[i].Name) ]; }
 	UGameViewportClient* View = GEngine->GameViewport;
 	View->AddViewportWidgetContent(
 		SNew(SBox).HAlign(HAlign_Center).VAlign(VAlign_Top).Padding(FMargin(0, 16)).Visibility(EVisibility::HitTestInvisible)
@@ -50,8 +53,7 @@ void FScoreBoard::Begin(const FString& InSaveFile, bool bInChallenge)
 			SNew(SVerticalBox)
 			+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Left)[ Text(AmmoText, TEXT("Bold"), 30, White) ]
 			+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Left)[ Text(BestText, TEXT("Regular"), 17, Pale) ]
-			+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Left).Padding(FMargin(0, 12, 0, 0))[ Button(MissileButton, MissileText, 18, TEXT("ミサイル")) ]
-			+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Left).Padding(FMargin(0, 14, 0, 0))[ Button(LaserButton, LaserText, 18, TEXT("レーザー")) ]
+			+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Left)[ Rack ]
 		]);
 	View->AddViewportWidgetContent(
 		SNew(SBox).HAlign(HAlign_Right).VAlign(VAlign_Top).Padding(FMargin(28, 24)).Visibility(EVisibility::HitTestInvisible)
@@ -77,7 +79,8 @@ void FScoreBoard::Begin(const FString& InSaveFile, bool bInChallenge)
 void FScoreBoard::Reset()
 {
 	bDone = false;
-	Weapon = EWeapon::Missile; Lasers = MaxLaser;
+	Weapon = EWeapon::Missile;
+	for (int32 i = 0; i < Arms; ++i) { Left[i] = Arm[i].Max; }
 	Ammo = MaxAmmo; Down = 0; Score = 0;
 	Shown = Gain = 0; Timer = Quiet = Waited = DoneAge = 0; GainAge = 9;
 	Show();
@@ -87,11 +90,11 @@ void FScoreBoard::SetChallenge(bool bOn)
 {
 	bChallenge = bOn;
 	bDone = false;
-	if (!CanLaser()) { Weapon = EWeapon::Missile; }
+	if (!Can(Weapon)) { Weapon = EWeapon::Missile; }
 	Show();
 }
 
-void FScoreBoard::Pick(EWeapon W) { if (W == EWeapon::Missile || CanLaser()) { Weapon = W; } }
+void FScoreBoard::Pick(EWeapon W) { if (Can(W)) { Weapon = W; } }
 
 bool FScoreBoard::Spend(EWeapon& Out)
 {
@@ -100,7 +103,7 @@ bool FScoreBoard::Spend(EWeapon& Out)
 	if (bChallenge)
 	{
 		--Ammo;
-		if (Weapon == EWeapon::Laser && --Lasers <= 0) { Weapon = EWeapon::Missile; }
+		if (--Left[(int32)Weapon] <= 0) { Weapon = EWeapon::Missile; }
 	}
 	Gain = 0; // 「+N」は、最後に撃ってから増えた分
 	return true;
@@ -124,8 +127,7 @@ FScoreBoard::EDo FScoreBoard::Under(const FVector2D& Pixel, const FVector2D& Scr
 		if (DoneAge < 0.8f) { return EDo::None; } // 撃っている勢いで、出たばかりのボタンを押してしまわないように
 		return In(AgainButton) ? EDo::Challenge : In(FreeButton) ? EDo::Free : EDo::None;
 	}
-	if (In(MissileButton)) { return EDo::Missile; }
-	if (In(LaserButton)) { return EDo::Laser; }
+	for (int32 i = 0; i < Arms; ++i) { if (In(ArmButton[i])) { return (EDo)((int32)EDo::Arm + i); } }
 	return In(SwitchButton) ? (bChallenge ? EDo::Free : EDo::Challenge) : EDo::None;
 }
 
@@ -159,8 +161,7 @@ void FScoreBoard::Tick(float Dt, float Real, const TArray<TObjectPtr<ATower>>& T
 	Show();
 	auto Paint = [&](TSharedPtr<SBorder>& B, bool bOn, bool bMain) { B->SetBorderBackgroundColor(bOn ? FLinearColor(1, 0.55f, 0.1f, 0.95f) : bMain ? FLinearColor(0.75f, 0.28f, 0.02f, 0.95f) : FLinearColor(0.05f, 0.08f, 0.12f, 0.7f)); };
 	Paint(SwitchButton, !bDone && (Hover == EDo::Challenge || Hover == EDo::Free), false);
-	Paint(MissileButton, Hover == EDo::Missile, Weapon == EWeapon::Missile);
-	Paint(LaserButton, Hover == EDo::Laser && CanLaser(), Weapon == EWeapon::Laser);
+	for (int32 i = 0; i < Arms; ++i) { Paint(ArmButton[i], (int32)Hover == (int32)EDo::Arm + i && Can((EWeapon)i), (int32)Weapon == i); }
 	Paint(AgainButton, bDone && Hover == EDo::Challenge, true);
 	Paint(FreeButton, bDone && Hover == EDo::Free, false);
 }
@@ -171,8 +172,15 @@ void FScoreBoard::Finish()
 	const bool bNew = Score > Best;
 	const int64 Old = Best;
 	Best = FMath::Max(Best, Score);
-	const bool bGot = Total < LaserAt && Total + Score >= LaserAt;
+	const int64 Was = Total;
 	Total += Score;
+	FString Got, Goal; // 今回手に入った武器と、次に手に入る武器
+	for (const FArm& A : Arm)
+	{
+		if (Was < A.At && Total >= A.At) { Got += (Got.IsEmpty() ? TEXT("") : TEXT("と")) + FString(A.Name); }
+		if (Total < A.At && Goal.IsEmpty()) { Goal = TEXT("あと ") + FText::AsNumber(A.At - Total).ToString() + TEXT(" 点で") + A.Name + TEXT("が手に入ります"); }
+	}
+	const bool bGot = !Got.IsEmpty();
 	if (!SaveFile.IsEmpty() && !FFileHelper::SaveStringToFile(FString::Printf(TEXT("%lld %lld\n"), Best, Total), *SaveFile)) { UE_LOGF(LogTemp, Warning, "SMASH score not saved"); }
 	UE_LOGF(LogTemp, Display, "SMASH result score=%lld down=%d best=%lld new=%d got=%d total=%lld waited=%.1f city=%lld", Score, Down, Best, bNew, bGot, Total, Waited, Full);
 	if (!ResultText) { return; }
@@ -181,7 +189,7 @@ void FScoreBoard::Finish()
 	NoteText->SetText(FText::FromString(FString::Printf(TEXT("%ls\n\n壊滅させたビル %d / %d 棟　　これまでの合計 %ls 点\n\n%ls"),
 		*(!bNew ? TEXT("ベスト ") + FText::AsNumber(Best).ToString() + TEXT(" 点") : Old > 0 ? TEXT("新記録！（これまで ") + FText::AsNumber(Old).ToString() + TEXT(" 点）") : FString(TEXT("最初の記録！"))),
 		Down, ATower::All.Num(), *FText::AsNumber(Total).ToString(),
-		*(bGot ? FString(TEXT("レーザーが手に入った！　次の勝負から使えます")) : Total < LaserAt ? TEXT("あと ") + FText::AsNumber(LaserAt - Total).ToString() + TEXT(" 点でレーザーが手に入ります") : FString()))));
+		*(bGot ? Got + TEXT("が手に入った！　次の勝負から使えます") : Goal))));
 }
 
 void FScoreBoard::Show()
@@ -196,10 +204,14 @@ void FScoreBoard::Show()
 	AmmoText->SetColorAndOpacity(bChallenge && Ammo <= 5 ? Orange : White);
 	BestText->SetText(Best > 0 ? FText::FromString(TEXT("ベスト ") + FText::AsNumber(Best).ToString() + TEXT(" 点")) : FText::GetEmpty());
 	SwitchText->SetText(FText::FromString(bChallenge ? TEXT("撃ち放題にする") : TEXT("30発勝負をはじめる")));
-	LaserText->SetText(FText::FromString(!bChallenge ? FString(Total < LaserAt ? TEXT("レーザー（お試し）") : TEXT("レーザー")) : Total < LaserAt ? TEXT("レーザー　あと ") + FText::AsNumber(LaserAt - Total).ToString() + TEXT(" 点") : FString::Printf(TEXT("レーザー　残り %d"), Lasers)));
-	LaserText->SetColorAndOpacity(CanLaser() ? White : FLinearColor(0.5f, 0.55f, 0.6f));
-	MissileButton->SetVisibility(bDone ? EVisibility::Hidden : EVisibility::HitTestInvisible);
-	LaserButton->SetVisibility(bDone ? EVisibility::Hidden : EVisibility::HitTestInvisible);
+	for (int32 i = 0; i < Arms; ++i)
+	{
+		const FArm& A = Arm[i];
+		const bool bLocked = Total < A.At;
+		ArmText[i]->SetText(FText::FromString(i == 0 ? FString(A.Name) : !bChallenge ? FString(A.Name) + (bLocked ? TEXT("（お試し）") : TEXT("")) : bLocked ? FString(A.Name) + TEXT("　あと ") + FText::AsNumber(A.At - Total).ToString() + TEXT(" 点") : FString::Printf(TEXT("%ls　残り %d"), A.Name, Left[i])));
+		ArmText[i]->SetColorAndOpacity(Can((EWeapon)i) ? White : FLinearColor(0.5f, 0.55f, 0.6f));
+		ArmButton[i]->SetVisibility(bDone ? EVisibility::Hidden : EVisibility::HitTestInvisible);
+	}
 	SwitchButton->SetVisibility(bDone ? EVisibility::Hidden : EVisibility::HitTestInvisible);
 	Panel->SetVisibility(bDone ? EVisibility::HitTestInvisible : EVisibility::Collapsed);
 }

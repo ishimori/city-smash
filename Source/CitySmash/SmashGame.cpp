@@ -331,6 +331,8 @@ void ASmashPawn::ResetTower()
 	const double T0 = FPlatformTime::Seconds();
 	for (FMissile& M : Missiles) { if (M.Actor) { M.Actor->Destroy(); } }
 	Missiles.Reset();
+	for (FCluster& C : Clusters) { if (C.Actor) { C.Actor->Destroy(); } }
+	Clusters.Reset();
 	Seconds.Reset();
 	for (FBeam& B : Beams) { B.Age = 99; }
 	UpdateBeams(0);
@@ -419,9 +421,11 @@ static constexpr float BeamHold = 1.6f, BeamHead0 = 5000; // 光が出続ける�
 void ASmashPawn::Fire(const FVector& From, const FVector& Dir)
 {
 	if (Board.Now() == FScoreBoard::EWeapon::Laser && Beams.Num() && Beams.Last().Age < BeamHold) { return; } // 光が出ている間は、次を撃てない
+	if (Board.Now() == FScoreBoard::EWeapon::Cluster && Clusters.Num()) { return; } // 上がっている間も、次のクラスターは撃てない
 	FScoreBoard::EWeapon Weapon;
 	if (!Board.Spend(Weapon)) { return; }
 	if (Weapon == FScoreBoard::EWeapon::Laser) { FireLaser(From, Dir); return; }
+	if (Weapon == FScoreBoard::EWeapon::Cluster) { FireCluster(From, Dir); return; }
 	FMissile M;
 	M.Pos = From;
 	M.Vel = Dir * Tuning.MissileSpeed;
@@ -432,6 +436,99 @@ void ASmashPawn::Fire(const FVector& From, const FVector& Dir)
 	Keep.Add(M.Actor);
 	Missiles.Add(M);
 	if (bAuto) { UE_LOGF(LogTemp, Display, "SMASH fire t=%.2f", AutoTime); }
+}
+
+static constexpr float RiseTime = 1.5f, BombFall = 6000; // 上がって分かれるまでの秒数、子爆弾が落ちる加速
+
+void ASmashPawn::FireCluster(const FVector& From, const FVector& Dir)
+{
+	// 狙った場所。空を狙ったときは、その方向の街の上
+	FVector End = From + Dir * 40000;
+	float T = 2; Trace(From, End, T);
+	const double Hit = FMath::Min((double)T, HitGround(From, End));
+	FCluster C;
+	C.Target = FMath::Lerp(From, End, FMath::Min(1.0, Hit));
+	const FVector Ahead = (C.Target - From).GetSafeNormal2D();
+	// 分かれる高さ：まわりのビルより上で、画面の上のほうに見える高さ
+	double Low = C.Target.Z + 3000;
+	for (ATower* X : Towers) { if (FVector::DistXY(X->GetActorLocation(), C.Target) < Tuning.ClusterWide) { Low = FMath::Max(Low, X->GetActorLocation().Z + X->Height() + 900.0); } }
+	const FVector Eye = Camera->GetComponentLocation();
+	const double Up = FMath::DegreesToRadians(Camera->GetComponentRotation().Pitch + 12.5); // 縦の視野は上下16度ずつ
+	const double See = Eye.Z + FVector::DistXY(Eye, C.Target) * FMath::Tan(Up);
+	const FVector Split = FVector(C.Target.X, C.Target.Y, FMath::Clamp(See, Low, Low + 9000)) - Ahead * 1500;
+	const double Climb = FMath::Max(5000.0, Split.Z - From.Z);
+	C.Path[0] = From; C.Path[1] = From + Ahead * 1200 + FVector(0, 0, Climb * 1.1); C.Path[2] = Split - Ahead * 4000 + FVector(0, 0, 5500); C.Path[3] = Split;
+	C.Trail = From;
+	C.Actor = SpawnMesh(MissileMesh);
+	C.Actor->SetActorLocationAndRotation(From, FRotator(80, Dir.Rotation().Yaw, 0));
+	C.Actor->SetActorScale3D(FVector(1.7));
+	Keep.Add(C.Actor);
+	Clusters.Add(C);
+	Sound->Play(ESmash::Launch, Tuning.Volume * 0.8f);
+	UE_LOGF(LogTemp, Display, "SMASH cluster t=%.2f split=%.0f see=%.0f low=%.0f", AutoTime, Split.Z, See, Low);
+}
+
+void ASmashPawn::UpdateClusters(float Dt)
+{
+	for (int32 i = Clusters.Num() - 1; i >= 0; --i)
+	{
+		FCluster& C = Clusters[i];
+		const FVector Was = C.Actor->GetActorLocation();
+		C.Age += Dt;
+		const double T = FMath::Min(1.f, C.Age / RiseTime), U = 1 - T;
+		const FVector Pos = C.Path[0] * U * U * U + C.Path[1] * 3 * U * U * T + C.Path[2] * 3 * U * T * T + C.Path[3] * T * T * T;
+		const FVector Way = (Pos - Was).GetSafeNormal();
+		C.Actor->SetActorLocationAndRotation(Pos, Way.Rotation());
+		// 速いので、1コマで進んだ間を埋めて、途切れない煙の筋にする
+		for (const FVector Step = (Pos - C.Trail).GetSafeNormal() * 230; FVector::Dist(Pos, C.Trail) > 230; )
+		{
+			C.Trail += Step;
+			Dust.Add(C.Trail - Way * 450, -Way * 300 + FMath::VRand() * 50, 430, 260, 2.4f, 1, 1.3f, 0.05f);
+		}
+		if (T < 1) { continue; }
+
+		// 分かれる。立っているビルを近い順に狙い、余りは散らして落とす
+		TArray<ATower*> Near;
+		for (ATower* X : Towers) { if (!X->HasFallen() && FVector::DistXY(X->GetActorLocation(), C.Target) < Tuning.ClusterWide) { Near.Add(X); } }
+		Near.Sort([&](const ATower& A, const ATower& B) { return FVector::DistSquaredXY(A.GetActorLocation(), C.Target) < FVector::DistSquaredXY(B.GetActorLocation(), C.Target); });
+		const int32 Num = FMath::RoundToInt32(Tuning.ClusterCount);
+		for (int32 k = 0; k < Num; ++k)
+		{
+			const bool bRoof = k < Near.Num() * 2;
+			FVector Mark;
+			if (bRoof)
+			{
+				ATower* X = Near[k % Near.Num()];
+				const FVector2D Half = X->HalfAt(X->Height() * 0.9);
+				const double Off = k < Near.Num() ? 0.25 : 0.8; // 2周目は端のほうへ
+				Mark = X->GetActorLocation() + FVector(Half.X * FMath::FRandRange(-Off, Off), Half.Y * FMath::FRandRange(-Off, Off), X->Height());
+			}
+			else
+			{
+				const double A = FMath::FRand() * 2 * PI, R = Tuning.ClusterWide * FMath::Sqrt(FMath::FRand());
+				Mark = C.Target + FVector(FMath::Cos(A) * R, FMath::Sin(A) * R, 0);
+				Mark.Z = City::Surface(Mark.Y);
+			}
+			const double Fly = 0.95 + 0.085 * k;
+			FMissile M;
+			M.Pos = M.Trail = Pos;
+			M.Vel = (Mark - Pos) / Fly + FVector(0, 0, 0.5 * BombFall * Fly);
+			M.bBomb = true; M.bMain = k < Near.Num();
+			M.Actor = SpawnMesh(MissileMesh);
+			M.Actor->SetActorLocationAndRotation(Pos, M.Vel.Rotation());
+			M.Actor->SetActorScale3D(FVector(0.9));
+			Keep.Add(M.Actor);
+			Missiles.Add(M);
+		}
+		for (int32 k = 0; k < 40; ++k) { Dust.Spark(Pos, FMath::VRand() * FMath::FRandRange(2500.f, 7000.f), 0.8f); }
+		for (int32 k = 0; k < 14; ++k) { const FVector V = FMath::VRand(); Dust.Add(Pos + V * 200, V * 900, 400, 900, 1.4f, 1, 0.8f, FMath::FRandRange(0.3f, 0.8f)); }
+		Sound->Play(ESmash::Boom, Tuning.Volume * 0.3f, 5000);
+		Sound->Play(ESmash::Fall, Tuning.Volume);
+		UE_LOGF(LogTemp, Display, "SMASH split t=%.2f towers=%d bombs=%d", AutoTime, Near.Num(), Num);
+		Keep.Remove(C.Actor);
+		C.Actor->Destroy();
+		Clusters.RemoveAt(i);
+	}
 }
 
 void ASmashPawn::FireLaser(const FVector& From, const FVector& Dir)
@@ -548,9 +645,11 @@ void ASmashPawn::Burn(const FVector& P, const FVector& Dir, bool bFirst)
 void ASmashPawn::UpdateMissiles(float Dt)
 {
 	UpdateBeams(Dt);
+	UpdateClusters(Dt);
 	for (int32 i = Missiles.Num() - 1; i >= 0; --i)
 	{
 		FMissile& M = Missiles[i];
+		if (M.bBomb) { M.Vel.Z -= BombFall * Dt; }
 		const FVector Next = M.Pos + M.Vel * Dt;
 		const FVector Dir = M.Vel.GetSafeNormal();
 		float T = 2;
@@ -562,19 +661,21 @@ void ASmashPawn::UpdateMissiles(float Dt)
 		{
 			const FVector P = FMath::Lerp(M.Pos, Next, (double)T);
 			// 入口に穴を開け、奥まで食い込んだ所で大きく爆発させる。奥の柱が先になくなるので、撃った向きへ倒れやすい
-			FVector Deep = P + Dir * (Struck && Struck->StandingRatio() > 0.5f ? FMath::Max(150.0, Struck->Depth(Dir, P.Z) * Tuning.Pierce) : 150.0);
+			FVector Deep = P + Dir * (M.bBomb ? 700.0 : Struck && Struck->StandingRatio() > 0.5f ? FMath::Max(150.0, Struck->Depth(Dir, P.Z) * Tuning.Pierce) : 150.0);
 			Deep.Z = FMath::Max(Deep.Z, City::Surface(Deep.Y) + 150); // 地面の下では爆発させない
 			// 本格的に崩れているビルが多いときは、次のビルを軽い崩れ方にする
 			if (Struck && !Struck->IsBusy() && Struck->Crowded()) { Struck->GoLight(); }
+			// 子爆弾は同じビルに何発も重なり、細かい計算だと破片が増えすぎるので、いつも軽い崩れ方にする
+			if (M.bBomb) { for (ATower* X : Towers) { if (!X->IsBusy() && X->InReach(Deep)) { X->GoLight(); } } }
 			if (Struck) { Struck->bShot = true; }
 			// 立っているビルなら、少し遅れて下の階でも爆発する。上だけでなく全体が崩れる
-			if (Struck && !Struck->HasFallen() && Tuning.SecondBlast > 0)
+			if (Struck && M.bMain && !Struck->HasFallen() && Tuning.SecondBlast > 0)
 			{
 				const FVector Base = Struck->GetActorLocation();
 				Seconds.Add({ 0.45f, Struck, FVector(Base.X, Base.Y, Base.Z + FMath::Max(500.0, (P.Z - Base.Z) * 0.4)) + Dir.GetSafeNormal2D() * 250, Dir });
 			}
-			BlastAt(P, Deep, Dir, 1);
-			Explode(P);
+			BlastAt(P, Deep, Dir, M.bBomb ? Tuning.ClusterSize : 1);
+			Explode(P, M.bBomb ? 0.45f : 1);
 		}
 		if (bHit || M.Life > 6)
 		{
@@ -586,12 +687,17 @@ void ASmashPawn::UpdateMissiles(float Dt)
 		M.Pos = Next;
 		// 噴き出す炎と、跡に残る煙
 		const FVector Tail = Next - Dir * 290;
-		if (FVector::Dist(Tail, M.Trail) > 330)
+		if (M.bBomb && FVector::Dist(M.Pos, M.Trail) > 1100)
+		{
+			M.Trail = Next;
+			Dust.Add(Next - Dir * 150, FMath::VRand() * 40, 190, 160, 0.8f, 0.9f, 1.25f, 0.1f);
+		}
+		else if (!M.bBomb && FVector::Dist(Tail, M.Trail) > 330)
 		{
 			M.Trail = Tail;
 			Dust.Add(Tail, -Dir * 900 + FMath::VRand() * 60, 150, 300, 1.3f, 1, 1.25f, 0.07f);
 		}
-		M.Actor->SetActorLocation(Next);
+		M.Actor->SetActorLocationAndRotation(Next, Dir.Rotation());
 	}
 	for (int32 i = Seconds.Num() - 1; i >= 0; --i)
 	{
@@ -928,7 +1034,7 @@ void ASmashPawn::SetMode(EMode NewMode)
 	}
 }
 
-void ASmashPawn::Explode(const FVector& P)
+void ASmashPawn::Explode(const FVector& P, float Rich)
 {
 	// まわりの壁を照らす光
 	AActor* Lamp = GetWorld()->SpawnActor<AActor>();
@@ -942,13 +1048,13 @@ void ASmashPawn::Explode(const FVector& P)
 	Lamp->SetActorLocation(P + (GetActorLocation() - P).GetSafeNormal() * 700);
 	Flashes.Add({ Lamp, 0, 20 });
 	const float Big = Tuning.BlastRadius / 1000;
-	for (int32 i = 0; i < 14; ++i) // 炎の玉。冷えると黒っぽい煙になる
+	for (int32 i = 0; i < 14 * Rich; ++i) // 炎の玉。冷えると黒っぽい煙になる
 	{
 		const FVector V = FMath::VRand();
 		Dust.Add(P + V * 250 * Big, V * FMath::FRandRange(500.f, 1700.f) * Big + FVector(0, 0, 350), 700 * Big, FMath::FRandRange(900.f, 1600.f) * Big, 2.6f, 1, 0.33f, FMath::FRandRange(0.5f, 1.0f));
 	}
-	for (int32 i = 0; i < 26; ++i) { Dust.Spark(P, (FMath::VRand() + FVector(0, 0, 0.35)) * FMath::FRandRange(1800.f, 5200.f), 0.9f); }
-	for (int32 i = 0; i < 8 && Tuning.Dust > 0; ++i)
+	for (int32 i = 0; i < 26 * Rich; ++i) { Dust.Spark(P, (FMath::VRand() + FVector(0, 0, 0.35)) * FMath::FRandRange(1800.f, 5200.f), 0.9f); }
+	for (int32 i = 0; i < 8 * Rich && Tuning.Dust > 0; ++i)
 	{
 		const FVector V = FMath::VRand();
 		Dust.Add(P + V * 300, V * FMath::FRandRange(700.f, 1900.f) + FVector(0, 0, 250), 600, FMath::FRandRange(900.f, 1700.f), 4.5f, 0.85f * Tuning.Dust, 0.6f); // 爆発の煙は少し暗い
@@ -1273,22 +1379,22 @@ void ASmashPawn::Tick(float Dt)
 		{
 			bUiClick = true;
 			UE_LOGF(LogTemp, Display, "SMASH button %d", (int32)Hover);
-			if (Hover == FScoreBoard::EDo::Missile) { Board.Pick(FScoreBoard::EWeapon::Missile); }
-			else if (Hover == FScoreBoard::EDo::Laser) { Board.Pick(FScoreBoard::EWeapon::Laser); }
+			if (Hover >= FScoreBoard::EDo::Arm) { Board.Pick((FScoreBoard::EWeapon)((int32)Hover - (int32)FScoreBoard::EDo::Arm)); }
 			else { Board.SetChallenge(Hover == FScoreBoard::EDo::Challenge); }
 			if (Hover == FScoreBoard::EDo::Challenge) { ResetTower(); } // 撃ち放題は、今の街のまま続ける
 		}
 	}
 	// 倒れるビルが空中で折れた瞬間に、自動で少しの間スローにする
 	AutoSlowLeft -= Real; AutoSlowWait -= Real;
-	const bool bBeam = Beams.Num() && Beams.Last().Age < BeamHold;
-	if (bBeam) { AutoSlowLeft = 0; } // 光が出ている間はスローにしない（光だけ長引いて、音とずれるため）
+	// レーザーの光が出ている間と、クラスターが降り終わるまではスローにしない（長引いて、音とずれるため）
+	const bool bBusy = (Beams.Num() && Beams.Last().Age < BeamHold) || Clusters.Num() || Missiles.ContainsByPredicate([](const FMissile& M) { return M.bBomb; });
+	if (bBusy) { AutoSlowLeft = 0; }
 	int32 Snaps = 0, Now = 0;
 	for (ATower* X : Towers) { Snaps += X->Snaps; Now += X->NumReleased(); }
 	if (Snaps > SeenSnaps)
 	{
 		SeenSnaps = Snaps;
-		if (AutoSlowWait <= 0 && !bBeam) { AutoSlowLeft = Tuning.AutoSlow; AutoSlowWait = Tuning.AutoSlow + 6; }
+		if (AutoSlowWait <= 0 && !bBusy) { AutoSlowLeft = Tuning.AutoSlow; AutoSlowWait = Tuning.AutoSlow + 6; }
 	}
 	const float WantSlow = AutoSlowLeft > 0 || (PC && PC->IsInputKeyDown(EKeys::SpaceBar)) ? Tuning.SlowRate : 1;
 	Slow = FMath::IsNearlyEqual(Slow, WantSlow, 0.005f) ? WantSlow : FMath::Lerp(Slow, WantSlow, 1 - FMath::Exp(-12 * Real));
@@ -1298,7 +1404,7 @@ void ASmashPawn::Tick(float Dt)
 	const double T0 = FPlatformTime::Seconds();
 	UpdateMissiles(Dt);
 	UpdateChain(Dt, Real);
-	Board.Tick(Dt, Real, Towers, Missiles.Num() + Seconds.Num(), Hover);
+	Board.Tick(Dt, Real, Towers, Missiles.Num() + Seconds.Num() + Clusters.Num(), Hover);
 	CostPawn += FPlatformTime::Seconds() - T0;
 
 	// 外れた部材と窓の数に合わせて、崩れる音・地響き・ガラスの音を重ねる

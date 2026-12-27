@@ -27,7 +27,7 @@ public:
 	virtual void Tick(float Dt) override;
 
 private:
-	struct FMissile { TObjectPtr<AActor> Actor; FVector Pos, Vel; float Life = 0; FVector Trail = FVector::ZeroVector; };
+	struct FMissile { TObjectPtr<AActor> Actor; FVector Pos, Vel; float Life = 0; FVector Trail = FVector::ZeroVector; bool bBomb = false, bMain = true; }; // bBomb=クラスターの子爆弾、bMain=下の階でも爆発する
 	void ResetTower();
 	void MakeTypes();
 	void MakeGround();
@@ -42,6 +42,11 @@ private:
 	/** 焼き切った所の光・火花・煙 */
 	void Burn(const FVector& P, const FVector& Dir, bool bFirst);
 	void UpdateMissiles(float Dt);
+	/** 真上へ上がり、狙った場所の上で分かれて降り注ぐ */
+	void FireCluster(const FVector& From, const FVector& Dir);
+	void UpdateClusters(float Dt);
+	struct FCluster { TObjectPtr<AActor> Actor; FVector Path[4]; FVector Target, Trail; float Age = 0; };
+	TArray<FCluster> Clusters;
 	void AutoTest(float Dt);
 	void UpdateChain(float Dt, float Real);
 	void MakeHeli();
@@ -54,7 +59,8 @@ private:
 	/** それぞれの操作から、ヘリが進みたい速度を決める */
 	FVector SteerByKeys(APlayerController* PC, float Real);
 	FVector SteerByMouse(APlayerController* PC, float Real);
-	void Explode(const FVector& P);
+	/** Rich=炎や火花の量（1で普通） */
+	void Explode(const FVector& P, float Rich = 1);
 	void TickHeli(APlayerController* PC, float Real);
 	void TickOrbit(APlayerController* PC, float Real);
 	void PlaceCamera(const FVector& P, FRotator R, float Real);

@@ -207,6 +207,9 @@ void FTuning::Load()
 	Get(TEXT("Pierce"), Pierce);
 	Get(TEXT("HeavyMax"), HeavyMax);
 	Get(TEXT("LaserSize"), LaserSize);
+	Get(TEXT("ClusterCount"), ClusterCount); ClusterCount = FMath::Clamp(ClusterCount, 1.f, 40.f);
+	Get(TEXT("ClusterWide"), ClusterWide);
+	Get(TEXT("ClusterSize"), ClusterSize);
 	Get(TEXT("MovingMax"), MovingMax);
 }
 
@@ -625,9 +628,11 @@ double ATower::Depth(const FVector& Dir, double Z) const
 	return FMath::Min(2 * H.X / FMath::Max(0.01, FMath::Abs(Dir.X)), 2 * H.Y / FMath::Max(0.01, FMath::Abs(Dir.Y)));
 }
 
+bool ATower::InReach(const FVector& Center) const { return Comp->Bounds.GetBox().ComputeSquaredDistanceToPoint(Center) <= FMath::Square(Tuning.BlastRadius * 1.2f); }
+
 void ATower::Blast(const FVector& Center, const FVector& Dir, float PushScale, float Size, float Length)
 {
-	if (Length <= 0 && Comp->Bounds.GetBox().ComputeSquaredDistanceToPoint(Center) > FMath::Square(Tuning.BlastRadius * 1.2f)) { return; }
+	if (Length <= 0 && !InReach(Center)) { return; }
 	ReadState();
 	const TArray<FTransform3f>& CS = Poses();
 	FRandomStream Rng(FMath::Rand());
