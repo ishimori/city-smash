@@ -1,13 +1,16 @@
 # ビルの素材を作る。窓・外壁・床・断面を、頂点の色と模様の座標（Tower.cpp の PaintUV）で描き分ける。
 # 直したら Tools/make_assets.sh で作り直す。結果は Content に保存済み
+import os
 import unreal
-P = '/Game/M_Building'
+NAME = os.environ.get('ASSET', 'M_Building')
+P = '/Game/' + NAME
+CUT = NAME == 'M_BuildingCut' # 戦車に乗っている間だけ使う。視点と戦車の間の壁が抜けて見える
 L = unreal.MaterialEditingLibrary
 MP = unreal.MaterialProperty
 def pin(name):
     c = unreal.CustomInput(); c.set_editor_property('input_name', name); return c
 if not unreal.EditorAssetLibrary.does_asset_exist(P):
-    m = unreal.AssetToolsHelpers.get_asset_tools().create_asset('M_Building', '/Game', unreal.Material, unreal.MaterialFactoryNew())
+    m = unreal.AssetToolsHelpers.get_asset_tools().create_asset(NAME, '/Game', unreal.Material, unreal.MaterialFactoryNew())
     m.set_editor_property('used_with_geometry_collections', True)
     m.set_editor_property('used_with_instanced_static_meshes', True)
     def node(cls, **props):
@@ -153,6 +156,27 @@ return c * on * Glass * (0.45 + 0.85 * frac(h * 131.7)) * (st == 4 ? 1.5 : 1);
     assert L.connect_material_property(shine, '', MP.MP_EMISSIVE_COLOR)
     assert L.connect_material_property(mix(0.9, 0.14), '', MP.MP_ROUGHNESS)
     assert L.connect_material_property(mix(0.3, 0.9), '', MP.MP_SPECULAR)
+    if CUT:
+        m.set_editor_property('blend_mode', unreal.BlendMode.BLEND_MASKED)
+        # Eye=視点 Aim=戦車。視点から戦車へ伸びる、先が太い筒の中を抜く。ふちは、ざらざらにぼかす
+        hole = '''
+float3 d = Aim - Eye; float len = max(length(d), 1); d /= len;
+float3 v = WP - Eye; float t = dot(v, d);
+float r = length(v - d * t) / lerp(850, 1300, saturate(t / len));
+float in0 = 1 - smoothstep(0.72, 1.0, r);
+in0 *= smoothstep(-900, -500, t) * (1 - smoothstep(len - 500, len - 250, t));
+in0 = max(in0, 1 - smoothstep(1000, 1600, length(v))); // 視点のすぐそば
+float2 px = floor(Px.xy) + 5.588238 * fmod(Frame, 8);
+return 1 - in0 - frac(52.9829189 * frac(dot(px, float2(0.06711056, 0.00583715)))) * 0.98 > 0 ? 1 : 0;
+'''
+        def vec(name): return node(unreal.MaterialExpressionVectorParameter, parameter_name=name, default_value=unreal.LinearColor(0, 0, -1e6, 0))
+        mask = node(unreal.MaterialExpressionCustom, code=hole, output_type=unreal.CustomMaterialOutputType.CMOT_FLOAT1, inputs=[pin(n) for n in ('WP', 'Eye', 'Aim', 'Px', 'Frame')])
+        px = node(unreal.MaterialExpressionScreenPosition)
+        size = node(unreal.MaterialExpressionViewSize); at = node(unreal.MaterialExpressionMultiply); link(px, at, 'A'); link(size, at, 'B')
+        frame = node(unreal.MaterialExpressionCustom, code='return View.StateFrameIndexMod8;', output_type=unreal.CustomMaterialOutputType.CMOT_FLOAT1, inputs=[])
+        for src, n in ((wp, 'WP'), (vec('Eye'), 'Eye'), (vec('Aim'), 'Aim'), (at, 'Px'), (frame, 'Frame')): link(src, mask, n)
+        whole = node(unreal.MaterialExpressionShadowReplace); link(mask, whole, 'Default'); link(node(unreal.MaterialExpressionConstant, r=1.0), whole, 'Shadow') # 影は抜かない
+        assert L.connect_material_property(whole, '', MP.MP_OPACITY_MASK)
     L.recompile_material(m)
     unreal.EditorAssetLibrary.save_asset(P)
-unreal.log('M_Building ready')
+unreal.log(NAME + ' ready')

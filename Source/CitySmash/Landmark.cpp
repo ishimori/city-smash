@@ -559,11 +559,10 @@ void ATower::StepRoll(int32 c, const TArray<int32>& List, double Dt)
 			{
 				const FVector* Hit = Probe.FindByPredicate([&](const FVector& Q) { return B.ComputeSquaredDistanceToPoint(Q) < Reach * Reach; });
 				if (!Hit) { continue; }
-				T->RolledAt = Now;
 				const FVector At = B.GetClosestPointTo(*Hit);
-				const bool bStands = !T->bFallen && !T->bMelt && !T->bShoved;
-				if (bStands) { T->GoLight(); T->Knock(At, Ahead); UE_LOGF(LogTemp, Display, "SMASH roll hit at=(%.0f,%.0f) speed=%.0f", At.X, At.Y, C.Speed); }
-				else { T->Blast(At, Ahead, 0.5f, 1.2f); }
+				const bool bStands = T->IsWhole();
+				T->Bump(At, Ahead);
+				if (bStands) { UE_LOGF(LogTemp, Display, "SMASH roll hit at=(%.0f,%.0f) speed=%.0f", At.X, At.Y, C.Speed); }
 				C.Speed = FMath::Max(1100.0, C.Speed * (bStands ? 0.88 : 0.95));
 				Thuds.Add(At);
 				// 当たった所の部材が、いくつか外れる

@@ -221,6 +221,8 @@ void FTuning::Load()
 	Get(TEXT("LapTime"), LapTime);
 	Get(TEXT("Glide"), Glide);
 	Get(TEXT("AheadSpeed"), AheadSpeed);
+	Get(TEXT("TankSpeed"), TankSpeed);
+	Get(TEXT("TankTurn"), TankTurn);
 	Get(TEXT("EscapeSpeed"), EscapeSpeed);
 	Get(TEXT("Volume"), Volume);
 	Get(TEXT("AutoSlow"), AutoSlow);
@@ -1127,6 +1129,15 @@ void ATower::Knock(const FVector& Mid, const FVector& D)
 		if (E.Kind == EKind::Column && E.Storey == S && !E.bReleased && (E.Center | D) > -0.2f * Half) { Crush.Add(e); }
 	}
 	Break(Crush, {});
+}
+
+bool ATower::Bump(const FVector& At, const FVector& D)
+{
+	const double Now = GetWorld()->GetTimeSeconds();
+	if (Now - RolledAt < 0.35) { return false; }
+	RolledAt = Now;
+	if (IsWhole()) { GoLight(); Knock(At, D); } else { Blast(At, D, 0.5f, 1.2f); }
+	return true;
 }
 
 bool ATower::IsNearDebris() const

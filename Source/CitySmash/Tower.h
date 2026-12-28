@@ -12,7 +12,7 @@ struct FTuning
 	int32 Floors = 22;
 	float BlastRadius = 700, ColumnCapacity = 1.3f, FailSpeed = 3, ElementStrength = 1.5e5f, ShardStrength = 6e4f;
 	float BlastSpeed = 1400, MinImpactSpeed = 15, MissileSpeed = 14000, Gravity = 2.5f, CrackSpread = 0.95f, SnapAngle = 24;
-	float HeliSpeed = 5000, HeliClimb = 3000, AimSpeed = 2.3f, SlowRate = 0.2f, Shake = 0, LapTime = 40, Glide = 45, AheadSpeed = 3000, EscapeSpeed = 1200, SecondBlast = 1, Dust = 1, Volume = 0.8f, AutoSlow = 3, ChainResist = 5, Pierce = 0.6f, HeavyMax = 1, MovingMax = 2500, LaserSize = 1.6f, LaserSweep = 20, ClusterCount = 20, ClusterWide = 7500, ClusterSize = 0.8f, OrbitWide = 14000, MeltWide = 6500;
+	float HeliSpeed = 5000, HeliClimb = 3000, AimSpeed = 2.3f, SlowRate = 0.2f, Shake = 0, LapTime = 40, Glide = 45, AheadSpeed = 3000, TankSpeed = 3000, TankTurn = 48, EscapeSpeed = 1200, SecondBlast = 1, Dust = 1, Volume = 0.8f, AutoSlow = 3, ChainResist = 5, Pierce = 0.6f, HeavyMax = 1, MovingMax = 2500, LaserSize = 1.6f, LaserSweep = 20, ClusterCount = 20, ClusterWide = 7500, ClusterSize = 0.8f, OrbitWide = 14000, MeltWide = 6500;
 	void Load();
 };
 
@@ -144,6 +144,8 @@ public:
 	void SetLook(const float (&Look)[8]);
 
 	/** 壊れるまでの間、代わりに描く形を決める */
+	/** 壁の素材を替える（nullptr でもとに戻す） */
+	void Skin(class UMaterialInterface* M) { Comp->SetMaterial(0, M); }
 	void HideBehind(class UInstancedStaticMeshComponent* InShell, int32 InIndex);
 	/** 壁の色合い（0〜5） */
 	void Paint(int32 Shade);
@@ -188,6 +190,10 @@ public:
 	bool HasFallen() const { return bFallen; }
 	/** 横から強く押されて、D の向きへ倒れる */
 	void Knock(const FVector& Hit, const FVector& D);
+	/** 転がる玉や戦車がぶつかる。立っていれば押し倒し、崩れかけなら砕く。続けてぶつかっている間は、少し間をあける（その間は false） */
+	bool Bump(const FVector& At, const FVector& D);
+	/** まだ押されても倒れてもいない */
+	bool IsWhole() const { return !bFallen && !bMelt && !bShoved; }
 	const UTowerType& Kind() const { return *Type; }
 	/** 目玉の建物が起こす爆発・地響き・水しぶき（世界座標）。鳴らしたら空にする */
 	TArray<FVector> Bombs, Thuds, Splashes;

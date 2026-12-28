@@ -99,6 +99,33 @@ private:
 	FVector SteerByKeys(APlayerController* PC, float Real);
 	/** 回る強さ（X、右が正）と、進む強さ（Y、街へ向かうほうが正）。どちらも-1〜1 */
 	FVector2D SteerByMouse(APlayerController* PC, float Real);
+	/** 左クリックで撃つ・左ドラッグで見回す・スクロール。カーソルの場所を返す */
+	FVector2D AimByMouse(APlayerController* PC);
+	/** 右ボタンを押したまま、押した所からどれだけ動かしたか（X=右、Y=上。-1〜1） */
+	FVector2D LeanByMouse(APlayerController* PC, const FVector2D& Mouse);
+	// 戦車（Tank.cpp）。乗っている間、HeliPos と HeliRot は砲塔の軸と砲の向きになる
+	void MakeTank();
+	void PlaceTank();
+	void SetRide(bool bInTank);
+	void ShowRide(bool bInTank);
+	void PoseTank(const FVector& At, const FRotator& Gun, const FQuat& Hull);
+	FVector2D SteerTank(APlayerController* PC, float Real);
+	void TickTank(APlayerController* PC, float Real);
+	bool Ram(const FVector& Next, const FVector& Way);
+	void FireTank(const FVector& Target);
+	void MuzzleBlast(const FVector& P, const FVector& Dir);
+	/** Turn=曲がる速さ（度/秒） Drag=ビルを押して落ちた速さの割合 Kick=砲身の跳ね返り Moved=実際に動いた速さ（街の端やビルの前では0） Lie=坂や瓦礫での傾き */
+	struct FDrive { FVector Pos = FVector::ZeroVector; double Yaw = 90, CamYaw = 90, CamZ = -1e6, Speed = 0, Turn = 0, Drag = 1, Trail = 0, Kick = 0, Moved = 0; FQuat Lie = FQuat::Identity, Hull = FQuat::Identity; bool bPlaced = false; int32 Rams = 0; };
+	FDrive Drive;
+	bool bTank = false;
+	/** 視点と戦車の間の壁が抜けて見える素材。乗っている間だけ、街じゅうのビルに使う */
+	void SeeThrough(bool bOn);
+	UPROPERTY() TObjectPtr<class UMaterialInstanceDynamic> CutPaint;
+	UPROPERTY() TObjectPtr<AActor> TankBody;
+	UPROPERTY() TObjectPtr<USceneComponent> Turret;
+	UPROPERTY() TObjectPtr<USceneComponent> Barrel;
+	UPROPERTY() TObjectPtr<class UPointLightComponent> TankLamp;
+	UPROPERTY() TObjectPtr<class UStaticMesh> ShellMesh;
 	void StartRing();
 	void TickRing(const FVector2D& Push, float Real);
 	double RingFloor(const FVector& P) const;
