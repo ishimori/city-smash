@@ -56,7 +56,7 @@ void ASmashPawn::MakeTank()
 		{ FLinearColor(0.92f, 0.36f, 0.015f, 0.62f), FLinearColor(0.055f, 0.06f, 0.07f, 0.5f), FLinearColor(0.85f, 0.84f, 0.80f, 0.5f), FLinearColor(1, 0.19f, 0.015f, 6.5f) },   // 黄色と黒
 		{ FLinearColor(0.075f, 0.082f, 0.095f, 0.6f), FLinearColor(0.90f, 0.22f, 0.01f, 0.6f), FLinearColor(0.90f, 0.22f, 0.01f, 0.5f), FLinearColor(1, 0.19f, 0.015f, 6.5f) },  // 黒とオレンジ
 		{ FLinearColor(0.72f, 0.72f, 0.70f, 0.6f), FLinearColor(0.60f, 0.025f, 0.015f, 0.6f), FLinearColor(0.60f, 0.025f, 0.015f, 0.5f), FLinearColor(0.08f, 0.62f, 1, 6.5f) } }; // 白と赤
-	int32 Pick = 0; FParse::Value(FCommandLine::Get(), TEXT("-TankPaint="), Pick); // 見比べ用
+	int32 Pick = 1; FParse::Value(FCommandLine::Get(), TEXT("-TankPaint="), Pick); // 見比べ用
 	const FPaint& C = Paints[FMath::Clamp(Pick, 0, 2)];
 	const FLinearColor Dark(0.030f, 0.032f, 0.036f, 0.35f), Black(0.004f, 0.004f, 0.005f, 0), Steel(0.22f, 0.225f, 0.235f, 4.6f), Gun(0.085f, 0.09f, 0.10f, 4.65f), Lamp(1, 0.85f, 0.55f, 2.9f), Tail(1, 0.03f, 0.015f, 6.5f), Lens(0.05f, 0.75f, 1, 6.5f), Hazard(1, 1, 1, 10.5f), Red(0.75f, 0.03f, 0.02f, 0.6f), Rubber(0.022f, 0.022f, 0.024f, 0.1f);
 
@@ -291,7 +291,8 @@ void ASmashPawn::MakeTank()
 	TankLamp->SetupAttachment(Root);
 	TankLamp->bUseInverseSquaredFalloff = false; TankLamp->LightFalloffExponent = 1.5f;
 	TankLamp->SetIntensity(5); TankLamp->SetAttenuationRadius(2600); TankLamp->SetLightColor(FLinearColor(1, 0.86f, 0.66f)); TankLamp->SetCastShadows(false);
-	TankLamp->SetRelativeLocation(FVector(900, 0, 700));
+	TankLamp->SetRelativeLocation(FVector(1000, 0, 950));
+	TankLamp->SetSpecularScale(0.1f); // 屋根が白く光って、塗装の色が飛ばないようにする
 	TankLamp->RegisterComponent();
 	TankBody->SetActorHiddenInGame(true);
 	TurnTracks(0, 0);
