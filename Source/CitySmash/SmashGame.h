@@ -137,8 +137,14 @@ private:
 	struct FFlash { TWeakObjectPtr<AActor> Actor; float Age = 0, Peak = 0, Life = 0.45f; };
 	TArray<FFlash> Flashes;
 	/** 光の線。芯・光・もやの3重で、根もとは細く、先は太い */
-	struct FBeam { TWeakObjectPtr<AActor> Head[3], Body[3]; TWeakObjectPtr<class UMaterialInstanceDynamic> Paint[6]; FVector From, End, Muzzle, Pin; bool bFollow = false; float Age = 0; };
+	struct FBeam { TWeakObjectPtr<AActor> Head[3], Body[3]; TWeakObjectPtr<class UMaterialInstanceDynamic> Paint[6]; FVector From, End, Muzzle, Pin; bool bFollow = false; float Age = 0;
+		/** なぎ払い：もう焼いたビルと、その場所・回数 */
+		struct FCut { TWeakObjectPtr<ATower> X; FVector At; int32 Num; };
+		TArray<FCut> Cuts; FVector Ground; double Reach = 0; float Wait = 0; int32 Burns = 0; };
+	FVector AimAt; // 最後に狙った場所
 	void UpdateBeams(float Dt);
+	/** 光が出ている間、カーソルの先を追わせ、通ったビルを焼く */
+	void SweepBeam(FBeam& B, float Dt);
 	/** 起動直後の1秒だけ、壊れたビルとレーザーを見えない形で描いておく */
 	void WarmUp(float Real);
 	float WarmLeft = 1;

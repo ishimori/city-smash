@@ -226,6 +226,7 @@ void FTuning::Load()
 	Get(TEXT("Pierce"), Pierce);
 	Get(TEXT("HeavyMax"), HeavyMax);
 	Get(TEXT("LaserSize"), LaserSize);
+	Get(TEXT("LaserSweep"), LaserSweep);
 	Get(TEXT("ClusterCount"), ClusterCount); ClusterCount = FMath::Clamp(ClusterCount, 1.f, 40.f);
 	Get(TEXT("ClusterWide"), ClusterWide);
 	Get(TEXT("ClusterSize"), ClusterSize);

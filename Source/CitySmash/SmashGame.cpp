@@ -855,6 +855,9 @@ void ASmashPawn::FireLaser(const FVector& From, const FVector& Dir)
 	B.Pin = Hits.Num() ? FMath::Lerp(From, End, (double)Hits[0].T) : End;
 	B.bFollow = Mode != EMode::Orbit && FVector::Dist(From, HeliPos) < 1000;
 	B.Muzzle = HeliRot.UnrotateVector(From - HeliPos);
+	if (const APlayerController* PC = Cast<APlayerController>(GetController())) { B.Reach = FVector::Dist(PC->PlayerCameraManager->GetCameraLocation(), AimAt); }
+	B.Ground = End; B.Wait = 0.15f;
+	for (const FHit& H : Hits) { B.Cuts.Add({ H.X, FMath::Lerp(From, End, (double)H.T), 1 }); }
 	const FLinearColor Colors[] = { FLinearColor(0.80f, 0.96f, 1), FLinearColor(0.04f, 0.46f, 1), FLinearColor(0.03f, 0.16f, 0.9f) };
 	for (int32 k = 0; k < 6; ++k)
 	{
@@ -874,6 +877,49 @@ void ASmashPawn::FireLaser(const FVector& From, const FVector& Dir)
 	UE_LOGF(LogTemp, Display, "SMASH laser towers=%d t=%.2f", Hits.Num(), AutoTime);
 }
 
+void ASmashPawn::SweepBeam(FBeam& B, float Dt)
+{
+	APlayerController* PC = Cast<APlayerController>(GetController());
+	FVector2D Mouse = LastMouse;
+	if (PC && Mode == EMode::Keys) { int32 W, H; PC->GetViewportSize(W, H); Mouse = FVector2D(W, H) / 2; }
+	FVector At, Look;
+	if (!PC || Tuning.LaserSweep <= 0 || !PC->DeprojectScreenPositionToWorld(Mouse.X, Mouse.Y, At, Look)) { return; }
+	// カーソルの先の、撃ったときと同じ遠さの所を追う（手前の屋根と奥の地面の間で、狙いが飛ばないように）
+	const FVector Dir = FMath::VInterpNormalRotationTo((B.End - B.From).GetSafeNormal(), (At + Look * B.Reach - B.From).GetSafeNormal(), Dt, Tuning.LaserSweep);
+	B.Pin = B.From + Dir * FVector::Dist(B.From, B.Pin);
+	B.End = B.From + Dir * AimReach;
+	const double Tg = HitGround(B.From, B.End);
+	if (Tg <= 1) { B.End = FMath::Lerp(B.From, B.End, Tg); }
+
+	B.Wait -= Dt;
+	if (B.Wait > 0) { return; }
+	B.Wait = 0.05f;
+	const double Wide = Tuning.BlastRadius * Tuning.LaserSize, Full = FVector::Dist(B.From, B.End);
+	struct FHit { float T; ATower* X; };
+	TArray<FHit> Hits;
+	for (ATower* X : Towers) { float T; if (X->Trace(B.From, B.End, T, true)) { Hits.Add({ T, X }); } }
+	Hits.Sort([](const FHit& A, const FHit& C) { return A.T < C.T; });
+	int32 Now = 0;
+	for (const FHit& H : Hits)
+	{
+		if (Now >= 3 || B.Burns >= 40) { break; } // 一度にたくさん壊すと重いので、残りは次の回に焼く
+		const FVector P = FMath::Lerp(B.From, B.End, (double)H.T);
+		FBeam::FCut* Cut = B.Cuts.FindByPredicate([&](const FBeam::FCut& C) { return C.X == H.X; });
+		if (Cut && (Cut->Num >= 3 || FVector::VectorPlaneProject(P - Cut->At, Dir).Size() < Wide * 0.8)) { continue; } // さっき焼いた所からまだ離れていない
+		const bool bNew = !Cut;
+		if (bNew) { B.Cuts.Add({ H.X, P, 1 }); } else { Cut->At = P; ++Cut->Num; }
+		const float Length = FMath::Max(100.0, FMath::Min3(H.X->Depth(Dir, P.Z), Full - FVector::Dist(B.From, P), 6000.0));
+		Seconds.Add({ 0.02f + Now * 0.02f, H.X, P, Dir, Length, Tuning.LaserSize * 0.85f, bNew });
+		// 焼いた少し後に下の階も爆発して、通った順に崩れていく
+		const FVector Foot = H.X->GetActorLocation();
+		if (bNew && P.Z - Foot.Z > 2500) { Seconds.Add({ 0.6f, H.X, FVector(Foot.X, Foot.Y, Foot.Z + (P.Z - Foot.Z) * 0.35), Dir, 0, 1.1f }); }
+		++Now; ++B.Burns;
+		UE_LOGF(LogTemp, Display, "SMASH sweep age=%.2f new=%d burns=%d", B.Age, bNew, B.Burns);
+	}
+	// 光の先が地面をなぞった跡
+	if (Tg <= 1 && FVector::Dist(B.End, B.Ground) > 900) { B.Ground = B.End; Street.Kick(B.End, Tuning.BlastRadius * 1.3, 2300); Burn(B.End, Dir, false); }
+}
+
 void ASmashPawn::UpdateBeams(float Dt)
 {
 	for (int32 i = Beams.Num() - 1; i >= 0; --i)
@@ -887,11 +933,14 @@ void ASmashPawn::UpdateBeams(float Dt)
 			Beams.RemoveAt(i);
 			continue;
 		}
-		// 消えきるまで、ヘリが動いても発射口から出続ける。最初に当たった所を通り続けるので、燃えている所からずれない
-		if (B.bFollow)
+		// 消えきるまで、ヘリが動いても発射口から出続ける
+		const FVector Way0 = (B.End - B.From).GetSafeNormal();
+		if (B.bFollow) { B.From = HeliPos + HeliRot.RotateVector(B.Muzzle); B.End = B.From + Way0 * AimReach; }
+		if (B.bFollow && After <= 0 && Tuning.LaserSweep > 0) { SweepBeam(B, Dt); }
+		else if (B.bFollow)
 		{
-			FVector Way = (B.End - B.From).GetSafeNormal();
-			B.From = HeliPos + HeliRot.RotateVector(B.Muzzle);
+			// 消えていく間は、最後に指した所のまま
+			FVector Way = Way0;
 			const FVector To = (B.Pin - B.From).GetSafeNormal();
 			if ((To | HeliRot.Vector()) > 0.3) { Way = To; } // 追い越したら、後ろへは向けずにそのままの向きで
 			B.End = B.From + Way * AimReach;
@@ -1416,6 +1465,7 @@ bool ASmashPawn::Pick(const FVector& From, const FVector& Dir, FVector& Out, ATo
 void ASmashPawn::FireAt(const FVector& Target, const FVector& Look)
 {
 	Pod = -Pod;
+	AimAt = Target;
 	const FVector Muzzle = HeliPos + HeliRot.RotateVector(FVector(250, Pod * 190, -40));
 	const FVector To = (Target - Muzzle).GetSafeNormal();
 	Fire(Muzzle, (To | Look) > 0.3 ? To : Look);
