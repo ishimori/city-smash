@@ -178,15 +178,15 @@ void ASmashPawn::TickTank(APlayerController* PC, float Real)
 
 	// 視点。戦車の後ろから、戦車の向きを見る。向きが変わるのは、曲がるキーを押したときと、見回したときだけ
 	if (!bPressed) { LookOff.Yaw *= FMath::Exp(-FMath::Abs(Turn) / 25); }
-	D.CamYaw = FRotator::NormalizeAxis(D.CamYaw + FMath::FindDeltaAngleDegrees(D.CamYaw, D.Yaw) * (1 - FMath::Exp(-5.0 * Dt)));
+	D.CamYaw = FRotator::NormalizeAxis(D.CamYaw + FMath::FindDeltaAngleDegrees(D.CamYaw, D.Yaw) * (1 - FMath::Exp(-FMath::Lerp(5.0, 1.0, (double)RingZoom) * Dt)));
 	RingZoom = FMath::Lerp(RingZoom, TRingZoom, 1 - FMath::Exp(-5 * Real));
 	const double Zoom = RingZoom;
-	Aim = FRotator(FMath::Clamp(FMath::Lerp(-9.0, -27.0, Zoom) + LookOff.Pitch, -75.0, 40.0), D.CamYaw + LookOff.Yaw, 0);
-	double Back = FMath::Lerp(1500.0, 5600.0, Zoom);
+	Aim = FRotator(FMath::Clamp(FMath::Lerp(-12.0, -60.0, Zoom) + LookOff.Pitch, -75.0, 40.0), D.CamYaw + LookOff.Yaw, 0);
+	double Back = 2500 + 15000 * Zoom + 12000 * Zoom * Zoom;
 	static const FString View = [] { FString S; FParse::Value(FCommandLine::Get(), TEXT("-TankView="), S); return S; }(); // 確認用：距離:見下ろす角度:回り込む角度
 	if (!View.IsEmpty()) { TArray<FString> P; View.ParseIntoArray(P, TEXT(":")); if (P.Num() == 3) { Back = FCString::Atod(*P[0]); Aim = FRotator(FCString::Atod(*P[1]), D.CamYaw + FCString::Atod(*P[2]), 0); } }
 	D.CamZ = D.CamZ < -1e5 ? D.Pos.Z : D.CamZ + (D.Pos.Z - D.CamZ) * (1 - FMath::Exp(-3 * Real)); // 瓦礫を乗り越えても、画面は細かく上下させない
-	const FVector Center = FVector(D.Pos.X, D.Pos.Y, D.CamZ + 330) + FRotationMatrix(Aim).GetScaledAxis(EAxis::Z) * Back * 0.10;
+	const FVector Center = FVector(D.Pos.X, D.Pos.Y, D.CamZ + 330) + FRotationMatrix(Aim).GetScaledAxis(EAxis::Z) * Back * 0.13;
 	FVector Cam = Center - Aim.Vector() * Back;
 	Cam.Z = FMath::Max(Cam.Z, City::Ground(Cam.Y) + 250 + City::Rubble(Cam.X, Cam.Y));
 	PlaceCamera(Cam, Aim, Real);
