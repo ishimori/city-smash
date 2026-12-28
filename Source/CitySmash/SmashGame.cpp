@@ -150,6 +150,7 @@ void ASmashPawn::SetHour(int32 Hour)
 	Street.SetNight(H.Lit);
 	Bulbs->SetVisibility(H.Lit > 0);
 	HeliLamp->SetVisibility(Hour == 2); TankLamp->SetVisibility(Hour == 2);
+	for (UStaticMeshComponent* P : TankParts) { P->SetCustomPrimitiveDataFloat(0, H.Lit); }
 }
 
 ASmashPawn::ASmashPawn()

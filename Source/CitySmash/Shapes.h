@@ -3,7 +3,8 @@
 
 class UStaticMesh;
 
-/** 色の付いた形をコードで組み立て、1つのメッシュにする。色のアルファはつや（1でガラスのよう）。2を足すと、夜に光る所になる。前が+X、上が+Z。 */
+/** 色の付いた形をコードで組み立て、1つのメッシュにする。色のアルファはつや（1でガラスのよう）。2を足すと、夜に光る所になる。
+ *  戦車の素材（M_Tank）では、さらに 4=むき出しの金属 6=いつも光る 8=塗装のはげた角 10=黄色と黒のしま を足して使い分ける。前が+X、上が+Z。 */
 class FShape
 {
 public:
@@ -18,6 +19,8 @@ public:
 	/** 羽根。根もと A から先 B へ、Chord の向きに幅を持つ */
 	void Wing(const FVector& A, const FVector& B, const FVector& Chord, double WidthA, double WidthB, double Thick, const FLinearColor& Color);
 	void Box(const FVector& Center, const FVector& Half, const FLinearColor& Color);
+	/** 点を包む出っぱりだけの立体（装甲板など）。角は Bevel の幅で落とし、塗装なら落とした所が「はげた角」になる */
+	void Plate(const TArray<FVector>& Points, double Bevel, const FLinearColor& Color);
 	/** 平らな多角形を1枚。模様の座標も付けられる */
 	void Face(const TArray<FVector>& P, const FVector& N, const TArray<FVector2f>& UV, const FLinearColor& Color);
 	UStaticMesh* Make(UObject* Outer, const TCHAR* Material = TEXT("/Game/M_Paint.M_Paint")) const;

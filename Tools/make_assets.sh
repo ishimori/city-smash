@@ -1,6 +1,6 @@
 #!/bin/bash
 # Contentの素材を作り直す（素材を作るPythonを直したときだけ使う。約10秒。Tools/build.sh と同時に動かすと失敗する）
-# 使い方: Tools/make_assets.sh [M_Building|M_BuildingCut|M_Dust|M_Paint|M_Beam|M_Pillar|M_Glow]（名前を省くと全部）
+# 使い方: Tools/make_assets.sh [M_Building|M_BuildingCut|M_Dust|M_Paint|M_Beam|M_Pillar|M_Glow|M_Tank]（名前を省くと全部）
 ONLY="$1"
 cd "$(dirname "$0")/.." || exit 1
 ENGINE="/Users/Shared/Epic Games/UE_5.9/Engine/Binaries/Mac/UnrealEditor-Cmd"
@@ -19,5 +19,6 @@ make M_Beam make_beam.py & D=$!
 make M_Pillar make_beam.py & E=$!
 make M_Glow make_glow.py & F=$!
 make M_BuildingCut make_material.py & G=$!
-wait $A; RA=$?; wait $B; RB=$?; wait $C; RC=$?; wait $D; RD=$?; wait $E; RE=$?; wait $F; RF=$?; wait $G; RG=$?
-exit $((RA + RB + RC + RD + RE + RF + RG))
+make M_Tank make_tank.py & H=$!
+wait $A; RA=$?; wait $B; RB=$?; wait $C; RC=$?; wait $D; RD=$?; wait $E; RE=$?; wait $F; RF=$?; wait $G; RG=$?; wait $H; RH=$?
+exit $((RA + RB + RC + RD + RE + RF + RG + RH))

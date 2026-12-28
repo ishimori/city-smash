@@ -105,6 +105,8 @@ private:
 	FVector2D LeanByMouse(APlayerController* PC, const FVector2D& Mouse);
 	// 戦車（Tank.cpp）。乗っている間、HeliPos と HeliRot は砲塔の軸と砲の向きになる
 	void MakeTank();
+	void TurnTracks(double Left, double Right);
+	static const FVector TankPivot; // 砲塔の軸。ヘリの代わりに、ここを「乗り物の位置」として使う
 	void PlaceTank();
 	void SetRide(bool bInTank);
 	void ShowRide(bool bInTank);
@@ -114,14 +116,21 @@ private:
 	bool Ram(const FVector& Next, const FVector& Way);
 	void FireTank(const FVector& Target);
 	void MuzzleBlast(const FVector& P, const FVector& Dir);
-	/** Turn=曲がる速さ（度/秒） Drag=ビルを押して落ちた速さの割合 Kick=砲身の跳ね返り Moved=実際に動いた速さ（街の端やビルの前では0） Lie=坂や瓦礫での傾き */
-	struct FDrive { FVector Pos = FVector::ZeroVector; double Yaw = 90, CamYaw = 90, CamZ = -1e6, Speed = 0, Turn = 0, Drag = 1, Trail = 0, Kick = 0, Moved = 0; FQuat Lie = FQuat::Identity, Hull = FQuat::Identity; bool bPlaced = false; int32 Rams = 0; };
+	/** Turn=曲がる速さ（度/秒） Drag=ビルを押して落ちた速さの割合 Kick=砲身の跳ね返り Moved=実際に動いた速さ（街の端やビルの前では0） Lie=坂や瓦礫での傾き Rock=ばねで揺れる車体の傾き（前後・左右） Before=直前の速さ Gone=左右の履帯が進んだ距離 */
+	struct FDrive { FVector Pos = FVector::ZeroVector; double Yaw = 90, CamYaw = 90, CamZ = -1e6, Speed = 0, Turn = 0, Drag = 1, Trail = 0, Kick = 0, Moved = 0; FQuat Lie = FQuat::Identity, Hull = FQuat::Identity; FVector2D Rock = FVector2D::ZeroVector, RockVel = FVector2D::ZeroVector; double Before = 0, Smoke = 0, Gone[2] = { 0, 0 }; bool bPlaced = false; int32 Rams = 0; };
 	FDrive Drive;
 	bool bTank = false;
 	/** 視点と戦車の間の壁が抜けて見える素材。乗っている間だけ、街じゅうのビルに使う */
 	void SeeThrough(bool bOn);
 	UPROPERTY() TObjectPtr<class UMaterialInstanceDynamic> CutPaint;
 	UPROPERTY() TObjectPtr<AActor> TankBody;
+	UPROPERTY() TArray<TObjectPtr<class UStaticMeshComponent>> TankParts;
+	UPROPERTY() TObjectPtr<USceneComponent> TankUpper;
+	UPROPERTY() TObjectPtr<class UInstancedStaticMeshComponent> TankLinks;
+	UPROPERTY() TObjectPtr<class UInstancedStaticMeshComponent> TankPads;
+	UPROPERTY() TObjectPtr<class UInstancedStaticMeshComponent> TankWheels;
+	UPROPERTY() TObjectPtr<class UInstancedStaticMeshComponent> TankGears;
+	UPROPERTY() TObjectPtr<class UInstancedStaticMeshComponent> TankFans;
 	UPROPERTY() TObjectPtr<USceneComponent> Turret;
 	UPROPERTY() TObjectPtr<USceneComponent> Barrel;
 	UPROPERTY() TObjectPtr<class UPointLightComponent> TankLamp;

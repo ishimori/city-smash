@@ -95,6 +95,60 @@ void FShape::Box(const FVector& Center, const FVector& Half, const FLinearColor&
 	Wing(Center - FVector(0, 0, Half.Z), Center + FVector(0, 0, Half.Z), FVector::ForwardVector, Half.X * 2, Half.X * 2, Half.Y * 2, Color);
 }
 
+void FShape::Plate(const TArray<FVector>& P, double Bevel, const FLinearColor& Color)
+{
+	struct FSide { FVector N; double D; bool bEdge; };
+	TArray<FSide> S;
+	auto On = [](const FSide& F, const FVector& Q) { return FMath::Abs((F.N | Q) - F.D) < 0.05; };
+	// 3点を通る面のうち、ほかの点が全部裏側にあるものが外側の面
+	for (int32 i = 0; i < P.Num(); ++i) for (int32 j = i + 1; j < P.Num(); ++j) for (int32 k = j + 1; k < P.Num(); ++k)
+	{
+		const FVector G = (P[j] - P[i]) ^ (P[k] - P[i]);
+		if (G.Size() < 1) { continue; }
+		for (double Sign : { 1.0, -1.0 })
+		{
+			const FVector N = G.GetSafeNormal() * Sign;
+			const FSide F{ N, N | P[i], false };
+			if (P.ContainsByPredicate([&](const FVector& Q) { return (N | Q) > F.D + 0.05; })) { continue; }
+			if (!S.ContainsByPredicate([&](const FSide& O) { return (O.N | N) > 0.99999 && FMath::Abs(O.D - F.D) < 0.1; })) { S.Add(F); }
+		}
+	}
+	const int32 Main = S.Num();
+	for (int32 a = 0; a < Main && Bevel > 0; ++a) for (int32 b = a + 1; b < Main; ++b)
+	{
+		const double Dot = S[a].N | S[b].N;
+		if (Dot > 0.97) { continue; }
+		TArray<FVector> Shared = P.FilterByPredicate([&](const FVector& Q) { return On(S[a], Q) && On(S[b], Q); });
+		if (Shared.Num() < 2) { continue; }
+		const FVector N = (S[a].N + S[b].N).GetSafeNormal();
+		S.Add({ N, (N | Shared[0]) - Bevel * FMath::Sqrt((1 - Dot) / 2), true });
+	}
+	FLinearColor Edge = Color;
+	if (Color.A < 1.5f) { Edge.A += 8; } else if (Color.A < 6) { Edge = FLinearColor(FMath::Min(1.f, Color.R * 2 + 0.05f), FMath::Min(1.f, Color.G * 2 + 0.05f), FMath::Min(1.f, Color.B * 2 + 0.05f), Color.A); }
+	for (int32 a = 0; a < S.Num(); ++a)
+	{
+		FVector U, W; S[a].N.FindBestAxisVectors(U, W);
+		const FVector O = S[a].N * S[a].D;
+		TArray<FVector> Poly = { O - U * 5000 - W * 5000, O + U * 5000 - W * 5000, O + U * 5000 + W * 5000, O - U * 5000 + W * 5000 };
+		for (int32 b = 0; b < S.Num() && Poly.Num() >= 3; ++b)
+		{
+			if (b == a) { continue; }
+			TArray<FVector> Cut;
+			for (int32 i = 0; i < Poly.Num(); ++i)
+			{
+				const FVector &A = Poly[i], &B = Poly[(i + 1) % Poly.Num()];
+				const double Da = (S[b].N | A) - S[b].D, Db = (S[b].N | B) - S[b].D;
+				if (Da <= 0) { Cut.Add(A); }
+				if ((Da < 0) != (Db < 0) && FMath::Abs(Da - Db) > 1e-9) { Cut.Add(FMath::Lerp(A, B, Da / (Da - Db))); }
+			}
+			Poly = MoveTemp(Cut);
+		}
+		if (Poly.Num() < 3) { continue; }
+		TArray<FVector2f> UV; UV.Init(FVector2f::ZeroVector, Poly.Num());
+		Face(Poly, S[a].N, UV, S[a].bEdge ? Edge : Color);
+	}
+}
+
 void FShape::Face(const TArray<FVector>& P, const FVector& N, const TArray<FVector2f>& UV, const FLinearColor& Color)
 {
 	for (int32 k = 1; k + 1 < P.Num(); ++k) { Tri({ P[0], N, Color, UV[0] }, { P[k], N, Color, UV[k] }, { P[k + 1], N, Color, UV[k + 1] }); }
@@ -113,6 +167,9 @@ UStaticMesh* FShape::Make(UObject* Outer, const TCHAR* Material) const
 	auto Signs = At.GetVertexInstanceBinormalSigns();
 	auto Colors = At.GetVertexInstanceColors();
 	auto UVs = At.GetVertexInstanceUVs();
+	// 戦車の素材は、汚れやはげを形に貼り付けるので、もとの位置も渡す
+	const bool bPlace = FCString::Strstr(Material, TEXT("M_Tank")) != nullptr;
+	if (bPlace) { UVs.SetNumChannels(3); }
 	for (int32 i = 0; i + 2 < V.Num(); i += 3)
 	{
 		FVertexInstanceID Ids[3];
@@ -124,9 +181,10 @@ UStaticMesh* FShape::Make(UObject* Outer, const TCHAR* Material) const
 			Ids[k] = D.CreateVertexInstance(Id);
 			FVector T, B; X.N.FindBestAxisVectors(T, B);
 			Normals[Ids[k]] = FVector3f(X.N); Tangents[Ids[k]] = FVector3f(T); Signs[Ids[k]] = 1;
-			const bool bGlow = X.C.A > 1.5f; // 夜に光る所は、模様の座標を1にして素材へ伝える
-			Colors[Ids[k]] = FVector4f(X.C.R, X.C.G, X.C.B, bGlow ? X.C.A - 2 : X.C.A);
-			UVs.Set(Ids[k], 0, bGlow ? FVector2f(1, 0) : X.UV);
+			const int32 Kind = X.C.A > 1.5f ? FMath::Max(1, FMath::FloorToInt32(X.C.A / 2)) : 0; // 夜に光る所などは、模様の座標を番号にして素材へ伝える
+			Colors[Ids[k]] = FVector4f(X.C.R, X.C.G, X.C.B, X.C.A - Kind * 2);
+			UVs.Set(Ids[k], 0, Kind ? FVector2f(Kind, 0) : X.UV);
+			if (bPlace) { UVs.Set(Ids[k], 1, FVector2f(X.P.X, X.P.Y)); UVs.Set(Ids[k], 2, FVector2f(X.P.Z, 0)); }
 		}
 		D.CreateTriangle(Group, Ids);
 	}
