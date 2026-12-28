@@ -8,8 +8,8 @@ class SWidget;
 /** 点数・残りの弾・結果の画面。崩れた部材の重さに応じて点が入る。 */
 struct FScoreBoard
 {
-	enum class EDo : uint8 { None, Challenge, Free, Retry, NewCity, Watch, Ride, Arm }; // Watch=崩れる場面を見る、Ride=ヘリと戦車を乗り換える、Challenge=新しい街で勝負、Retry=同じ街で勝負、NewCity=遊び方はそのままで街だけ変える、Arm+n は、n番目の武器を選ぶ
-	enum class EWeapon : uint8 { Missile, Laser, Cluster, Orbit, Num };
+	enum class EDo : uint8 { None, Challenge, Free, Retry, NewCity, Watch, Arm }; // Watch=崩れる場面を見る、Challenge=新しい街で勝負、Retry=同じ街で勝負、NewCity=遊び方はそのままで街だけ変える、Arm+n は、n番目の武器を選ぶ
+	enum class EWeapon : uint8 { Missile, Laser, Cluster, Orbit, Tank, Num };
 	static constexpr int32 MaxAmmo = 30, Arms = (int32)EWeapon::Num;
 	/** 名前、これまでの合計がここに届くと30発勝負でも使える点数、1回の勝負で使える数（30発のうちに数える） */
 	struct FArm { const TCHAR* Name; int64 At; int32 Max; };
@@ -23,9 +23,9 @@ struct FScoreBoard
 	void SetChallenge(bool bOn);
 	/** 選んでいる武器を1発使う。残っていなければ false */
 	bool Spend(EWeapon& Out);
-	/** 立っているビルへの体当たりも1発に数える。残っていなければ false */
-	bool Ram();
-	bool bTank = false; // 戦車に乗っている
+	bool bTank = false; // 突撃戦車が動いている
+	/** 戦車が爆発し終わった。使い切っていたら、ミサイルに戻す */
+	void Settle() { if (!Can(Weapon)) { Weapon = EWeapon::Missile; } }
 	void Pick(EWeapon W);
 	EWeapon Now() const { return Weapon; }
 	int64 Points() const { return Score; }
@@ -68,7 +68,7 @@ private:
 	int64 OldBest = 0; // 広げる前の街のベスト
 	double Shown = 0, Gain = 0;
 	float Timer = 0, GainAge = 9, Quiet = 0, Waited = 0, DoneAge = 0;
-	TSharedPtr<STextBlock> RideText, ScoreText, GainText, AmmoText, BestText, SwitchText, ResultText, NoteText, ArmText[Arms];
+	TSharedPtr<STextBlock> ScoreText, GainText, AmmoText, BestText, SwitchText, ResultText, NoteText, ArmText[Arms];
 	TSharedPtr<SWidget> Panel, Roots[3];
-	TSharedPtr<class SBorder> SwitchButton, RideButton, WatchButton, PeekButton, AgainButton, RetryButton, FreeButton, CityButton, ArmButton[Arms];
+	TSharedPtr<class SBorder> SwitchButton, WatchButton, PeekButton, AgainButton, RetryButton, FreeButton, CityButton, ArmButton[Arms];
 };

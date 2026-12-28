@@ -116,7 +116,7 @@ void FReplay::AddProp(AActor* A)
 	LiveProps.Add(Props.Add(MoveTemp(P)));
 }
 
-void FReplay::Record(double Dt, const TArray<TObjectPtr<ATower>>& Towers, int64 Score, const FVector& HeliPos, const FRotator& HeliRot, bool bTank, const FQuat& Hull)
+void FReplay::Record(double Dt, const TArray<TObjectPtr<ATower>>& Towers, int64 Score, const FVector& HeliPos, const FRotator& HeliRot, const FTank& Tank)
 {
 	Clock += Dt;
 	Dust->Clock = Street->Clock = Sound->Clock = Clock;
@@ -125,7 +125,7 @@ void FReplay::Record(double Dt, const TArray<TObjectPtr<ATower>>& Towers, int64 
 		NextMark = Clock + 0.1;
 		if (Marks.Num() > 1 && Marks.Last().Score == Score && Marks[Marks.Num() - 2].Score == Score) { Marks.Last().T = Clock; } else { Marks.Add({ Clock, Score }); }
 	}
-	if (Heli.Num() == 0 || Clock - Heli.Last().T > Step) { Heli.Add({ Clock, HeliPos, HeliRot.Quaternion(), Hull, bTank }); }
+	if (Heli.Num() == 0 || Clock - Heli.Last().T > Step) { Heli.Add({ Clock, HeliPos, HeliRot.Quaternion(), Tank }); }
 	if (FullAt >= 0) { return; }
 
 	for (int32 k = LiveProps.Num() - 1; k >= 0; --k)
@@ -494,15 +494,15 @@ void FReplay::Press(EDo Do, float Frac)
 	else if (Do == EDo::Bar) { Hold = 0; const double T = FMath::Lerp(T0, T1, (double)FMath::Clamp(Frac, 0.f, 1.f)); if (FMath::Abs(T - Time) > 0.02) { Seek(T); } }
 }
 
-void FReplay::HeliAt(FVector& Pos, FRotator& Rot, bool& bTank, FQuat& Hull) const
+void FReplay::HeliAt(FVector& Pos, FRotator& Rot, FTank& Tank) const
 {
 	const int32 i = Algo::UpperBoundBy(Heli, Time, &FHeli::T) - 1;
 	if (i < 0) { return; }
 	const FHeli& A = Heli[i]; const FHeli& B = Heli[FMath::Min(i + 1, Heli.Num() - 1)];
 	const double F = FMath::Clamp((Time - A.T) / FMath::Max(1e-4, B.T - A.T), 0.0, 1.0);
-	bTank = A.bTank; Pos = A.P; Rot = A.Q.Rotator(); Hull = A.Hull;
-	if (A.bTank != B.bTank) { return; } // 乗り換えた瞬間
-	Pos = FMath::Lerp(A.P, B.P, F); Rot = FQuat::Slerp(A.Q, B.Q, F).Rotator(); Hull = FQuat::Slerp(A.Hull, B.Hull, F);
+	Pos = FMath::Lerp(A.P, B.P, F); Rot = FQuat::Slerp(A.Q, B.Q, F).Rotator();
+	Tank = A.Tank;
+	if (A.Tank.bOn && B.Tank.bOn) { Tank.P = FMath::Lerp(A.Tank.P, B.Tank.P, F); Tank.Hull = FQuat::Slerp(A.Tank.Hull, B.Tank.Hull, F); Tank.Size = FMath::Lerp(A.Tank.Size, B.Tank.Size, (float)F); }
 }
 
 void FReplay::BestView(const TArray<TObjectPtr<ATower>>& Towers, FVector& Center, float& Dist, float& Yaw, float& Pitch) const
@@ -546,7 +546,7 @@ void FReplay::BestView(const TArray<TObjectPtr<ATower>>& Towers, FVector& Center
 		Walls.Add({ FBox(O - FVector(H, 0), O + FVector(H, X->Height())), Until, Until < T1 + 2 });
 	}
 	Center.Z -= Base * 0.05; // 下のボタンに隠れないように、少し上に映す
-	FVector P = FVector::ZeroVector; FRotator Seen = FRotator::ZeroRotator; bool bT; FQuat Hull; HeliAt(P, Seen, bT, Hull);
+	FVector P = FVector::ZeroVector; FRotator Seen = FRotator::ZeroRotator; FTank K0; HeliAt(P, Seen, K0);
 	struct FTry { double Cost, Hidden, Out, Far; float Turn, Down; };
 	TArray<FTry> Tries;
 	for (float Far : { 1.f, 1.3f, 1.65f }) if (Base * Far < 45000) for (float Down : { -26.f, -34.f, -43.f, -54.f }) for (int32 k = 0; k < 24; ++k) { Tries.Add({ 0, 0, 0, Base * Far, (k % 2 ? 1 : -1) * ((k + 1) / 2) * 15.f, Down }); }

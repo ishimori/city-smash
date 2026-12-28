@@ -13,7 +13,7 @@
 #include "Widgets/Text/STextBlock.h"
 
 static const FLinearColor White(1, 1, 1), Orange(1, 0.55f, 0.1f), Pale(0.75f, 0.80f, 0.85f);
-const FScoreBoard::FArm FScoreBoard::Arm[] = { { TEXT("ミサイル"), 0, MaxAmmo }, { TEXT("レーザー"), 600000, 3 }, { TEXT("クラスター爆弾"), 1500000, 2 }, { TEXT("衛星からの一撃"), 3000000, 1 } };
+const FScoreBoard::FArm FScoreBoard::Arm[] = { { TEXT("ミサイル"), 0, MaxAmmo }, { TEXT("レーザー"), 600000, 3 }, { TEXT("クラスター爆弾"), 1500000, 2 }, { TEXT("衛星からの一撃"), 3000000, 1 }, { TEXT("突撃戦車"), 1000000, 2 } };
 static FText Num(int64 N, const TCHAR* Unit) { return FText::FromString(FText::AsNumber(N).ToString() + Unit); }
 
 void FScoreBoard::Begin(const FString& InSaveFile, const FString& InOldFile, bool bInChallenge)
@@ -68,7 +68,6 @@ void FScoreBoard::Begin(const FString& InSaveFile, const FString& InOldFile, boo
 		[
 			SNew(SVerticalBox)
 			+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Right)[ Button(SwitchButton, SwitchText, 16, TEXT("")) ]
-			+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Right).Padding(FMargin(0, 30, 0, 0))[ Button(RideButton, RideText, 16, TEXT("")) ]
 			+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Right).Padding(FMargin(0, 30, 0, 0))[ Button(CityButton, Label, 16, TEXT("ちがう街にする")) ]
 			+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Right).Padding(FMargin(0, 30, 0, 0))[ Button(PeekButton, Label, 16, TEXT("崩れる場面を見る")) ]
 		]);
@@ -114,14 +113,6 @@ void FScoreBoard::SetChallenge(bool bOn)
 
 void FScoreBoard::Pick(EWeapon W) { if (Can(W)) { Weapon = W; } }
 
-bool FScoreBoard::Ram()
-{
-	if (bChallenge && (Ammo <= 0 || bDone)) { return false; }
-	Ammo -= bChallenge;
-	Gain = 0;
-	return true;
-}
-
 bool FScoreBoard::Spend(EWeapon& Out)
 {
 	if (bChallenge && Ammo <= 0) { return false; }
@@ -129,7 +120,8 @@ bool FScoreBoard::Spend(EWeapon& Out)
 	if (bChallenge)
 	{
 		--Ammo;
-		if (--Left[(int32)Weapon] <= 0) { Weapon = EWeapon::Missile; }
+		if (--Left[(int32)Weapon] <= 0 && Weapon != EWeapon::Tank) { // 戦車は、もう一度クリックすると自爆するので、終わるまで持ち替えない
+			 Weapon = EWeapon::Missile; }
 	}
 	Gain = 0; // 「+N」は、最後に撃ってから増えた分
 	return true;
@@ -164,7 +156,6 @@ FScoreBoard::EDo FScoreBoard::Under(const FVector2D& Pixel, const FVector2D& Scr
 		return In(AgainButton) ? EDo::Challenge : In(RetryButton) ? EDo::Retry : In(FreeButton) ? EDo::Free : EDo::None;
 	}
 	for (int32 i = 0; i < Arms; ++i) { if (In(ArmButton[i])) { return (EDo)((int32)EDo::Arm + i); } }
-	if (In(RideButton)) { return EDo::Ride; }
 	if (CanMove() && In(CityButton)) { return EDo::NewCity; }
 	if (CanWatch() && In(PeekButton)) { return EDo::Watch; }
 	return In(SwitchButton) ? (bChallenge ? EDo::Free : EDo::Challenge) : EDo::None;
@@ -202,7 +193,6 @@ void FScoreBoard::Tick(float Dt, float Real, const TArray<TObjectPtr<ATower>>& T
 	Paint(SwitchButton, !bDone && (Hover == EDo::Challenge || Hover == EDo::Free), false);
 	for (int32 i = 0; i < Arms; ++i) { Paint(ArmButton[i], (int32)Hover == (int32)EDo::Arm + i && Can((EWeapon)i), (int32)Weapon == i); }
 	Paint(AgainButton, bDone && Hover == EDo::Challenge, true);
-	Paint(RideButton, Hover == EDo::Ride, false);
 	Paint(CityButton, Hover == EDo::NewCity, false);
 	Paint(WatchButton, Hover == EDo::Watch, false); Paint(PeekButton, Hover == EDo::Watch, false);
 	Paint(RetryButton, bDone && Hover == EDo::Retry, false);
@@ -218,11 +208,11 @@ void FScoreBoard::Finish()
 	Best = FMath::Max(Best, Score);
 	const int64 Was = Total;
 	Total += Score;
-	FString Got, Goal; // 今回手に入った武器と、次に手に入る武器
+	int64 Next = MAX_int64; FString Got, Goal; // 今回手に入った武器と、次に手に入る武器
 	for (const FArm& A : Arm)
 	{
 		if (Was < A.At && Total >= A.At) { Got += (Got.IsEmpty() ? TEXT("") : TEXT("と")) + FString(A.Name); }
-		if (Total < A.At && Goal.IsEmpty()) { Goal = TEXT("あと ") + FText::AsNumber(A.At - Total).ToString() + TEXT(" 点で") + A.Name + TEXT("が手に入ります"); }
+		if (Total < A.At && A.At < Next) { Next = A.At; Goal = TEXT("あと ") + FText::AsNumber(A.At - Total).ToString() + TEXT(" 点で") + A.Name + TEXT("が手に入ります"); }
 	}
 	const bool bGot = !Got.IsEmpty();
 	FString Save = FString::Printf(TEXT("%lld %lld"), Best, Total);
@@ -256,12 +246,10 @@ void FScoreBoard::Show()
 	{
 		const FArm& A = Arm[i];
 		const bool bLocked = Total < A.At;
-		ArmText[i]->SetText(FText::FromString(i == 0 ? FString(bTank ? TEXT("大砲") : A.Name) : !bChallenge ? FString(A.Name) + (bLocked ? TEXT("（お試し）") : TEXT("")) : bLocked ? FString(A.Name) + TEXT("　あと ") + FText::AsNumber(A.At - Total).ToString() + TEXT(" 点") : FString::Printf(TEXT("%ls　残り %d"), A.Name, Left[i])));
-		ArmText[i]->SetColorAndOpacity(Can((EWeapon)i) ? White : FLinearColor(0.5f, 0.55f, 0.6f));
+		ArmText[i]->SetText(FText::FromString(i == (int32)EWeapon::Tank && bTank ? FString(TEXT("もう一度クリックで自爆")) : i == 0 ? FString(A.Name) : !bChallenge ? FString(A.Name) + (bLocked ? TEXT("（お試し）") : TEXT("")) : bLocked ? FString(A.Name) + TEXT("　あと ") + FText::AsNumber(A.At - Total).ToString() + TEXT(" 点") : FString::Printf(TEXT("%ls　残り %d"), A.Name, Left[i])));
+		ArmText[i]->SetColorAndOpacity(Can((EWeapon)i) || (bTank && i == (int32)EWeapon::Tank) ? White : FLinearColor(0.5f, 0.55f, 0.6f));
 		ArmButton[i]->SetVisibility(bDone ? EVisibility::Hidden : EVisibility::HitTestInvisible);
 	}
-	RideText->SetText(FText::FromString(bTank ? TEXT("ヘリに乗る") : TEXT("戦車に乗る")));
-	RideButton->SetVisibility(bDone ? EVisibility::Hidden : EVisibility::HitTestInvisible);
 	SwitchButton->SetVisibility(bDone ? EVisibility::Hidden : EVisibility::HitTestInvisible);
 	CityButton->SetVisibility(CanMove() ? EVisibility::HitTestInvisible : EVisibility::Hidden);
 	PeekButton->SetVisibility(!bDone && CanWatch() ? EVisibility::HitTestInvisible : EVisibility::Hidden);

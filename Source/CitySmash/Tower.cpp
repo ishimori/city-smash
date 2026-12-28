@@ -223,6 +223,7 @@ void FTuning::Load()
 	Get(TEXT("AheadSpeed"), AheadSpeed);
 	Get(TEXT("TankSpeed"), TankSpeed);
 	Get(TEXT("TankTurn"), TankTurn);
+	Get(TEXT("TankBoom"), TankBoom);
 	Get(TEXT("EscapeSpeed"), EscapeSpeed);
 	Get(TEXT("Volume"), Volume);
 	Get(TEXT("AutoSlow"), AutoSlow);

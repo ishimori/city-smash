@@ -9,7 +9,7 @@
 
 // 戦車の形と、履帯・車輪・砲身などの動き。前が+X、足もとが原点。
 // 遊ぶときは後ろの上から見るので、背中（機関部・砲塔の後ろ・屋根）を一番作り込む
-const FVector ASmashPawn::TankPivot(-40, 0, 330);
+static const FVector TankPivot(-40, 0, 330);
 
 namespace
 {
@@ -252,9 +252,6 @@ void ASmashPawn::MakeTank()
 	FShape F; // 換気扇の羽根
 	F.Tube(FVector(0, 0, -3), FVector(0, 0, 7), 17, Steel, 12, 16);
 	for (int32 k = 0; k < 7; ++k) { const FVector D = FRotator(0, k * 360.0 / 7, 0).Vector(); F.Wing(D * 12, D * 67, FVector(-D.Y, D.X, 0.55), 20, 34, 3, Gun); }
-	FShape S; // 砲弾
-	S.Body({ { 150, 0, 3, 3 }, { 90, 0, 24, 24 }, { 20, 0, 36, 36 }, { -90, 0, 38, 38 }, { -100, 0, 30, 30 } }, [&](const FVector& P, const FVector&) { return P.X > 25 ? Red : P.X < -60 ? FLinearColor(0.95f, 0.42f, 0.03f, 0.75f) : FLinearColor(0.30f, 0.31f, 0.33f, 0.6f); }, 18, 4);
-	ShellMesh = S.Make(this);
 
 	// ---- 組み立て
 	const TCHAR* Paint = TEXT("/Game/M_Tank.M_Tank");
@@ -290,7 +287,7 @@ void ASmashPawn::MakeTank()
 	TankLamp = NewObject<UPointLightComponent>(TankBody);
 	TankLamp->SetupAttachment(Root);
 	TankLamp->bUseInverseSquaredFalloff = false; TankLamp->LightFalloffExponent = 1.5f;
-	TankLamp->SetIntensity(5); TankLamp->SetAttenuationRadius(2600); TankLamp->SetLightColor(FLinearColor(1, 0.86f, 0.66f)); TankLamp->SetCastShadows(false);
+	TankLamp->SetIntensity(5); TankLamp->SetAttenuationRadius(6500); TankLamp->SetLightColor(FLinearColor(1, 0.86f, 0.66f)); TankLamp->SetCastShadows(false);
 	TankLamp->SetRelativeLocation(FVector(1000, 0, 950));
 	TankLamp->SetSpecularScale(0.1f); // 屋根が白く光って、塗装の色が飛ばないようにする
 	TankLamp->RegisterComponent();
@@ -325,19 +322,15 @@ void ASmashPawn::TurnTracks(double Left, double Right)
 	TankGears->BatchUpdateInstancesTransforms(0, Gear, false, true, true);
 }
 
-void ASmashPawn::PoseTank(const FVector& At, const FRotator& GunAt, const FQuat& Hull)
+void ASmashPawn::PoseTank(const FVector& Foot, const FQuat& Hull, float Size)
 {
-	const FVector Foot = At - Hull.RotateVector(TankPivot), Old = TankBody->GetActorLocation();
+	const FVector Old = TankBody->GetActorLocation();
 	const FQuat Was = TankBody->GetActorQuat();
-	TankBody->SetActorLocationAndRotation(Foot, Hull);
+	TankBody->SetActorTransform(FTransform(Hull, Foot, FVector(Size)));
 	// 動いた量から履帯を回す。見直しで流すときも同じように回る
-	const double Went = (Foot - Old) | Hull.GetForwardVector(), Turn = FMath::DegreesToRadians(FMath::FindDeltaAngleDegrees(Was.Rotator().Yaw, Hull.Rotator().Yaw)) * TrackY;
+	const double Went = ((Foot - Old) | Hull.GetForwardVector()) / Size, Turn = FMath::DegreesToRadians(FMath::FindDeltaAngleDegrees(Was.Rotator().Yaw, Hull.Rotator().Yaw)) * TrackY;
 	if (FMath::Abs(Went) < 1500 && (FMath::Abs(Went) > 0.01 || FMath::Abs(Turn) > 0.01)) { TurnTracks(Went + Turn, Went - Turn); }
-	const FRotator R = Hull.UnrotateVector(GunAt.Vector()).Rotation();
 	TankUpper->SetRelativeRotation(FRotator(Drive.Rock.X, 0, Drive.Rock.Y));
-	Turret->SetRelativeRotation(FRotator(0, R.Yaw, 0));
-	Barrel->SetRelativeRotation(FRotator(R.Pitch, 0, 0));
-	Barrel->SetRelativeLocation(FRotator(R.Pitch, 0, 0).Vector() * -150 * Drive.Kick);
 	Cast<UStaticMeshComponent>(Barrel)->SetCustomPrimitiveDataFloat(1, Drive.Kick);
 	const double Fan = FMath::Fmod(GetWorld()->GetTimeSeconds() * 900, 360.0);
 	TArray<FTransform> Fans;

@@ -20,6 +20,9 @@ class FReplay
 public:
 	enum class EDo : uint8 { None, Back, Again, Pause, Speed, Bar };
 
+	/** 突撃戦車の、足もと・向き・大きさ。いないときは bOn=false */
+	struct FTank { bool bOn = false; FVector P = FVector::ZeroVector; FQuat Hull = FQuat::Identity; float Size = 1; };
+
 	void Begin(UWorld* InWorld, FStreet& InStreet, FDust& InDust, USmashSound* InSound);
 	/** 新しい街。記録を捨てる */
 	void Clear();
@@ -30,7 +33,7 @@ public:
 	void AddProp(AActor* A);
 	/** 1発撃った */
 	void Shot() { Shots.Add(Clock); }
-	void Record(double Dt, const TArray<TObjectPtr<ATower>>& Towers, int64 Score, const FVector& HeliPos, const FRotator& HeliRot, bool bTank, const FQuat& Hull);
+	void Record(double Dt, const TArray<TObjectPtr<ATower>>& Towers, int64 Score, const FVector& HeliPos, const FRotator& HeliRot, const FTank& Tank);
 	/** 見直すほど崩れたか */
 	bool HasScene() const { return Marks.Num() && Marks.Last().Score > 3000; }
 
@@ -50,8 +53,8 @@ public:
 	float Pitch() const { return bPaused ? 1 : FMath::Max(0.45f, Rate()); }
 	/** 見始めるのにちょうどよい場所と向き */
 	void BestView(const TArray<TObjectPtr<ATower>>& Towers, FVector& Center, float& Dist, float& Yaw, float& Pitch) const;
-	/** その時刻のヘリ。戦車に乗っていたときは、砲塔の軸・砲の向き・車体の向き */
-	void HeliAt(FVector& Pos, FRotator& Rot, bool& bTank, FQuat& Hull) const;
+	/** その時刻のヘリと戦車 */
+	void HeliAt(FVector& Pos, FRotator& Rot, FTank& Tank) const;
 	/** 確認用 */
 	double At() const { return Time; }
 
@@ -80,7 +83,7 @@ private:
 		TArray<FSample> Path;
 	};
 	struct FMark { double T; int64 Score; };
-	struct FHeli { double T; FVector P; FQuat Q, Hull; bool bTank; };
+	struct FHeli { double T; FVector P; FQuat Q; FTank Tank; };
 
 	float Rate() const { static const float R[] = { 0.4f, 1, 0.15f }; return R[Speed]; }
 	void ChooseScene();

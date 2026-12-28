@@ -273,7 +273,6 @@ void ASmashPawn::BeginPlay()
 	if (bAuto && FSlateApplication::IsInitialized()) { FSlateApplication::Get().RegisterInputPreProcessor(MakeShared<FBlockRealInput>()); }
 	if (FParse::Value(Cmd, TEXT("-CamYaw="), TYaw)) { Yaw = TYaw; }
 	SetMode(FParse::Param(Cmd, TEXT("Orbit")) ? EMode::Orbit : FParse::Param(Cmd, TEXT("KeyMode")) ? EMode::Keys : EMode::Mouse);
-	if (FParse::Param(Cmd, TEXT("Tank"))) { SetRide(true); } // 確認用
 	UE_LOGF(LogTemp, Display, "SMASH playable %.1fs after launch", FPlatformTime::Seconds() - GStartTime);
 }
 
@@ -449,6 +448,7 @@ void ASmashPawn::ResetTower()
 	Clusters.Reset();
 	for (FOrbit& O : Orbits) { O.Age = 99; }
 	UpdateOrbits(0);
+	Drive = FDrive(); ShowTank(false); Board.bTank = false;
 	Seconds.Reset();
 	for (FBeam& B : Beams) { B.Age = 99; }
 	UpdateBeams(0);
@@ -550,8 +550,6 @@ void ASmashPawn::ResetTower()
 		Announce(FString::Printf(TEXT("%s（%s）"), Map.Name, When[Hour]) + (Star ? FString::Printf(TEXT("\n目玉は %s など%dつ"), Star->Kind().Name, Stars.Num()) : FString()));
 	}
 	SeenCity = CityNo;
-	Drive.bPlaced = false;
-	if (bTank) { SetRide(true); } else { ShowRide(false); }
 	// 建て直した壁の中に閉じ込められないように、ビルの外へ出す
 	for (ATower* T : Towers)
 	{
@@ -581,18 +579,19 @@ void ASmashPawn::Fire(const FVector& From, const FVector& Dir)
 	if (Board.Now() == FScoreBoard::EWeapon::Laser && Beams.Num() && Beams.Last().Age < BeamHold) { return; } // 光が出ている間は、次を撃てない
 	if (Board.Now() == FScoreBoard::EWeapon::Cluster && Clusters.Num()) { return; } // 上がっている間も、次のクラスターは撃てない
 	if (Board.Now() == FScoreBoard::EWeapon::Orbit && Orbits.Num()) { return; } // 柱が消えるまで、次は撃てない
+	if (Board.Now() == FScoreBoard::EWeapon::Tank && Drive.Stage != FDrive::EStage::None) { BlowTank(); return; } // 戦車が動いている間は、自爆の合図になる
 	FScoreBoard::EWeapon Weapon;
 	if (!Board.Spend(Weapon)) { return; }
 	Replay.Shot();
 	if (Weapon == FScoreBoard::EWeapon::Laser) { FireLaser(From, Dir); return; }
 	if (Weapon == FScoreBoard::EWeapon::Cluster) { FireCluster(From, Dir); return; }
 	if (Weapon == FScoreBoard::EWeapon::Orbit) { FireOrbit(From, Dir); return; }
+	if (Weapon == FScoreBoard::EWeapon::Tank) { DropTank(From, Dir); return; }
 	FMissile M;
 	M.Pos = From;
-	M.Vel = Dir * Tuning.MissileSpeed * (bTank ? 2 : 1); // 砲弾は速い
+	M.Vel = Dir * Tuning.MissileSpeed;
 	M.Trail = From;
-	M.Actor = SpawnMesh(bTank ? ShellMesh : MissileMesh);
-	if (bTank) { MuzzleBlast(From, Dir); }
+	M.Actor = SpawnMesh(MissileMesh);
 	M.Actor->SetActorLocationAndRotation(From, Dir.Rotation());
 	Sound->Play(ESmash::Launch, Tuning.Volume * 0.5f);
 	Keep.Add(M.Actor);
@@ -741,6 +740,32 @@ void ASmashPawn::SetRod(AActor* A, UMaterialInstanceDynamic* M, const FVector& P
 	M->SetVectorParameterValue(TEXT("Axis"), FLinearColor(Way.X, Way.Y, Way.Z, 0));
 }
 
+void ASmashPawn::PushOver(ATower* X, const FVector& Center, float Reach, double Near)
+{
+	const FVector Base = X->GetActorLocation(), Out = (Base - Center).GetSafeNormal2D();
+	const double Far = FVector::DistXY(Base, Center);
+	if (!X->IsBusy()) { X->GoLight(); }
+	X->bShot = true;
+	X->Thaw(FBox::BuildAABB(Base, FVector(3000, 3000, 20000)));
+	if (Far < Near) { X->Blast(Base + FVector(0, 0, X->Height()), FVector(0, 0, -1), 1.3f, 1.5f, X->Height()); return; }
+	const float Weak = Far / Reach; // 遠いほど弱い
+	const FVector Face = Base - Out * X->Depth(Out, Base.Z + 500) * 0.3;
+	X->Blast(Face + FVector(0, 0, X->Height() * 0.22), Out, 1.2f, 1.5f - 0.4f * Weak);
+	X->Blast(Face + FVector(0, 0, X->Height() * 0.62), Out, 1.4f, 1.2f - 0.4f * Weak);
+}
+
+void ASmashPawn::DustRing(const FVector& Center, double From, double To, int32 Num)
+{
+	for (int32 k = 0; k < Num && Tuning.Dust > 0; ++k)
+	{
+		const double A = FMath::FRand() * 2 * PI;
+		const FVector Out(FMath::Cos(A), FMath::Sin(A), 0);
+		FVector P = Center + Out * FMath::FRandRange(From, To);
+		P.Z = City::Surface(P.Y) + FMath::FRandRange(150.f, 700.f);
+		Dust.Add(P, Out * FMath::FRandRange(1200.f, 2600.f) + FVector(0, 0, FMath::FRandRange(200.f, 900.f)), 900, FMath::FRandRange(900.f, 1500.f), 3.2f, 0.9f * Tuning.Dust, 0.95f, FMath::FRand() < 0.25f ? 0.5f : 0.f);
+	}
+}
+
 void ASmashPawn::UpdateOrbits(float Dt)
 {
 	for (int32 i = Orbits.Num() - 1; i >= 0; --i)
@@ -799,8 +824,7 @@ void ASmashPawn::UpdateOrbits(float Dt)
 		{
 			ATower* X = O.Ahead[k].Get();
 			if (!X) { O.Ahead.RemoveAtSwap(k); continue; }
-			const FVector Base = X->GetActorLocation(), Out = (Base - O.Target).GetSafeNormal2D();
-			const double Far = FVector::DistXY(Base, O.Target);
+			const double Far = FVector::DistXY(X->GetActorLocation(), O.Target);
 			if (Far > O.Ring) { continue; }
 			O.Ahead.RemoveAtSwap(k);
 			// 柱のそばは、砕けずに溶ける。柱から遠いほど遅れて始まる
@@ -809,25 +833,9 @@ void ASmashPawn::UpdateOrbits(float Dt)
 				if (!O.bMelting) { O.bMelting = true; Sound->Play(ESmash::Melt, Tuning.Volume); }
 				X->bShot = true; continue;
 			}
-			if (!X->IsBusy()) { X->GoLight(); }
-			X->bShot = true;
-			X->Thaw(FBox::BuildAABB(Base, FVector(3000, 3000, 20000)));
-			if (Far < 3600) { X->Blast(Base + FVector(0, 0, X->Height()), FVector(0, 0, -1), 1.3f, 1.5f, X->Height()); continue; }
-			const float Weak = Far / Tuning.OrbitWide; // 遠いほど弱い
-			const FVector Face = Base - Out * X->Depth(Out, Base.Z + 500) * 0.3;
-			X->Blast(Face + FVector(0, 0, X->Height() * 0.22), Out, 1.2f, 1.5f - 0.4f * Weak);
-			X->Blast(Face + FVector(0, 0, X->Height() * 0.62), Out, 1.4f, 1.2f - 0.4f * Weak);
+			PushOver(X, O.Target, Tuning.OrbitWide, 3600);
 		}
-		// 地面を走る土煙の輪
-		const int32 Num = FMath::Min(24, FMath::CeilToInt32((O.Ring - Before) / 90));
-		for (int32 k = 0; k < Num && Tuning.Dust > 0; ++k)
-		{
-			const double A = FMath::FRand() * 2 * PI;
-			const FVector Out(FMath::Cos(A), FMath::Sin(A), 0);
-			FVector P = O.Target + Out * FMath::FRandRange(Before, O.Ring);
-			P.Z = City::Surface(P.Y) + FMath::FRandRange(150.f, 700.f);
-			Dust.Add(P, Out * FMath::FRandRange(1200.f, 2600.f) + FVector(0, 0, FMath::FRandRange(200.f, 900.f)), 900, FMath::FRandRange(900.f, 1500.f), 3.2f, 0.9f * Tuning.Dust, 0.95f, FMath::FRand() < 0.25f ? 0.5f : 0.f);
-		}
+		DustRing(O.Target, Before, O.Ring, FMath::Min(24, FMath::CeilToInt32((O.Ring - Before) / 90)));
 		Street.Kick(O.Target, O.Ring, 3000);
 	}
 }
@@ -1008,6 +1016,7 @@ void ASmashPawn::UpdateMissiles(float Dt)
 {
 	UpdateClusters(Dt);
 	UpdateOrbits(Dt);
+	UpdateTank(Dt);
 	for (int32 i = Missiles.Num() - 1; i >= 0; --i)
 	{
 		FMissile& M = Missiles[i];
@@ -1245,7 +1254,7 @@ void ASmashPawn::AutoTest(float Dt)
 			FScreenshotRequest::RequestScreenshot(ShotDir / FString::Printf(TEXT("t%05.1f.png"), AutoShots[i]), true, false);
 			UE_LOGF(LogTemp, Display, "SMASH clock shot=%.1f game=%.2f replay=%.2f", AutoShots[i], Replay.Now(), Replay.At());
 			UE_LOGF(LogTemp, Display, "SMASH heli pos=(%.0f,%.0f,%.0f) aim=(%.1f,%.1f) slow=%.2f ring=%.2f speed=%.2f zoom=%.2f push=%.0f out=%.2f go=%.0f lift=%.0f", HeliPos.X, HeliPos.Y, HeliPos.Z, Aim.Pitch, Aim.Yaw, Slow, RingAngle, RingSpeed, RingZoom, RingPush, RingOut, RingGo, RingLift);
-			if (bTank) { UE_LOGF(LogTemp, Display, "SMASH tank shot=%.1f pos=(%.0f,%.0f,%.0f) yaw=%.1f speed=%.0f turn=%.1f drag=%.2f gun=(%.1f,%.1f)", AutoShots[i], Drive.Pos.X, Drive.Pos.Y, Drive.Pos.Z, Drive.Yaw, Drive.Speed, Drive.Turn, Drive.Drag, HeliRot.Pitch, HeliRot.Yaw); }
+			if (Drive.Stage != FDrive::EStage::None) { UE_LOGF(LogTemp, Display, "SMASH tank shot=%.1f stage=%d age=%.1f pos=(%.0f,%.0f,%.0f) yaw=%.0f speed=%.0f rams=%d", AutoShots[i], (int32)Drive.Stage, Drive.Age, Drive.Pos.X, Drive.Pos.Y, Drive.Pos.Z, Drive.Yaw, Drive.Speed * Drive.Drag, Drive.Rams); }
 			int32 St = 0, Fr = 0, Ac = 0, To = 0, Touched = 0, Fz = 0;
 			for (ATower* X : Towers) { X->AddStatus(St, Fr, Ac, To); Touched += X->IsTouched(); Fz += X->NumFrozen(); }
 			UE_LOGF(LogTemp, Display, "SMASH t=%.1f touched=%d chain=%d standing=%d/%d released=%d active=%d frozen=%d frame avg=%.1fms max=%.1fms game=%.1f render=%.1f gpu=%.1f", AutoTime, Touched, Chain, St, To, Fr, Ac, Fz, FrameSum / FMath::Max(1, FrameCount) * 1000, FrameMax * 1000, CostGame / FMath::Max(1, FrameCount), CostRender / FMath::Max(1, FrameCount), CostGpu / FMath::Max(1, FrameCount));
@@ -1398,7 +1407,6 @@ void ASmashPawn::SetMode(EMode NewMode)
 	if (bBack) { RingAngle = HeliPos.Rotation().Yaw; RingOut = RingLift = RingPush = 0; LookOff = FRotator::ZeroRotator; } // 街の周りへ戻る
 	if (Mode == EMode::Orbit) { TYaw = Yaw = HeliPos.Rotation().Yaw; } // ヘリのいる方角から眺め始める
 	if (Hint) { Hint->SetText(FText::FromString(
-		bTank ? TEXT("↑ ↓：走る・下がる　← →：曲がる　逆のキーか右クリック：止まる　左クリック：撃つ　スクロール：低く・高く　左ドラッグ：見回す　R：やり直す　Esc：終了") :
 		Mode == EMode::Mouse ? TEXT("← →：回る　　↑ ↓：進む・戻る　　逆のキーか右クリック：止まる　　左クリック：撃つ　　スクロール：低く・高く　　左ドラッグ：見回す　　R：同じ街でやり直す　　V：操作を切り替える　　Esc：終了") :
 		Mode == EMode::Orbit ? TEXT("【眺める】クリック：ミサイル　　ドラッグ：回る　　スクロール：寄る・引く　　スペース：スロー　　R：同じ街でやり直す　　V：操作を切り替える　　Esc：終了") :
 		TEXT("【キーボード】マウス：狙う　　クリック：ミサイル　　W A S D：移動　　E / Q：上昇 / 下降　　スペース：スロー　　R：同じ街でやり直す　　V：操作を切り替える　　Esc：終了"))); }
@@ -1488,7 +1496,6 @@ bool ASmashPawn::Pick(const FVector& From, const FVector& Dir, FVector& Out, ATo
 void ASmashPawn::FireAt(const FVector& Target, const FVector& Look)
 {
 	AimAt = Target;
-	if (bTank) { FireTank(Target); return; }
 	Pod = -Pod;
 	const FVector Muzzle = HeliPos + HeliRot.RotateVector(FVector(250, Pod * 190, -40));
 	const FVector To = (Target - Muzzle).GetSafeNormal();
@@ -1544,7 +1551,6 @@ FVector2D ASmashPawn::AimByMouse(APlayerController* PC)
 		if (Dragged <= 8 && PC->DeprojectScreenPositionToWorld(PressMouse.X, PressMouse.Y, From, Dir))
 		{
 			ATower* Which = nullptr;
-			if (bTank) { From += Dir * FVector::Dist(From, HeliPos) * 0.9; } // 透けている壁は狙わない
 			if (Pick(From, Dir, Target, &Which)) { Tower = Which; }
 			FireAt(Target, Dir);
 		}
@@ -1629,24 +1635,6 @@ static FVector RingAt(double Angle, double Zoom, double Out)
 
 /** 街の真ん中を見る向き */
 static FRotator RingLook(const FVector& P) { return (FVector(0, 0, 4500) - P).Rotation(); }
-
-/** ヘリと戦車を乗り換える。ヘリは元いた所、戦車は前に止めた所から */
-void ASmashPawn::SetRide(bool bInTank)
-{
-	bTank = Board.bTank = bInTank;
-	LookOff = FRotator::ZeroRotator; CamPull = 1; CamLift = 0;
-	if (bTank)
-	{
-		if (!Drive.bPlaced) { PlaceTank(); }
-		Drive.CamYaw = Drive.Yaw; Drive.Speed = Drive.Turn = 0; Drive.CamZ = -1e6;
-		HeliRot = FRotator(0, Drive.Yaw, 0);
-	}
-	else { HeliPos = RingAt(RingAngle, RingZoom, RingOut) + FVector(0, 0, RingLift); Aim = HeliRot = RingLook(HeliPos); }
-	ShowRide(bTank);
-	SeeThrough(bTank);
-	SetMode(EMode::Mouse); // 操作の説明を出し直す
-	UE_LOGF(LogTemp, Display, "SMASH ride tank=%d t=%.2f", bTank, AutoTime);
-}
 
 void ASmashPawn::StartRing()
 {
@@ -1860,6 +1848,7 @@ void ASmashPawn::WarmUp(float Real)
 			if ((To.GetSafeNormal2D() | Ahead.GetSafeNormal2D()) > 0.9 && To.Size2D() > Best) { Best = To.Size2D(); WarmTower = X; }
 		}
 		if (WarmTower.IsValid()) { WarmTower->Warm(true); }
+		PoseTank(HeliPos + Ahead * 1500, FQuat::Identity, 0.002f); ShowTank(true); // 戦車も、点より小さくして描いておく
 		for (int32 k = 0; k < 3; ++k)
 		{
 			AActor* A = k == 1 ? SpawnMesh(BeamHead) : SpawnShape(TEXT("/Engine/BasicShapes/Cylinder.Cylinder"), HeliPos, FVector(1), FLinearColor::White, false);
@@ -1875,6 +1864,7 @@ void ASmashPawn::WarmUp(float Real)
 	WarmLeft -= FMath::Min(Real, 0.05f); // 起動直後の長いコマで終わってしまわないように
 	if (WarmLeft > 0) { return; }
 	if (WarmTower.IsValid()) { WarmTower->Warm(false); }
+	ShowTank(Drive.Stage != FDrive::EStage::None);
 	for (TWeakObjectPtr<AActor>& A : WarmBeams) { if (A.IsValid()) { A->Destroy(); } }
 }
 
@@ -1895,7 +1885,7 @@ void ASmashPawn::Tick(float Dt)
 	}
 	if (PC)
 	{
-		if (PC->WasInputKeyJustPressed(EKeys::V) && !bTank) { SetMode((EMode)(((int32)Mode + 1) % 3)); }
+		if (PC->WasInputKeyJustPressed(EKeys::V)) { SetMode((EMode)(((int32)Mode + 1) % 3)); }
 		if (PC->WasInputKeyJustPressed(EKeys::R)) { ResetTower(); }
 		if (PC->WasInputKeyJustPressed(EKeys::Escape)) { UKismetSystemLibrary::QuitGame(this, PC, EQuitPreference::Quit, true); }
 	}
@@ -1912,17 +1902,16 @@ void ASmashPawn::Tick(float Dt)
 			bUiClick = true;
 			UE_LOGF(LogTemp, Display, "SMASH button %d", (int32)Hover);
 			if (Hover == FScoreBoard::EDo::Watch) { StartReplay(); return; }
-			if (Hover == FScoreBoard::EDo::Ride) { SetRide(!bTank); }
-			else if (Hover >= FScoreBoard::EDo::Arm) { Board.Pick((FScoreBoard::EWeapon)((int32)Hover - (int32)FScoreBoard::EDo::Arm)); }
+			if (Hover >= FScoreBoard::EDo::Arm) { Board.Pick((FScoreBoard::EWeapon)((int32)Hover - (int32)FScoreBoard::EDo::Arm)); }
 			else if (Hover != FScoreBoard::EDo::NewCity) { Board.SetChallenge(Hover != FScoreBoard::EDo::Free); }
 			if (Hover == FScoreBoard::EDo::Challenge || Hover == FScoreBoard::EDo::NewCity) { CityNo = NextCity(); }
-			if (Hover < FScoreBoard::EDo::Ride && Hover != FScoreBoard::EDo::Free) { ResetTower(); } // 撃ち放題は、今の街のまま続ける
+			if (Hover < FScoreBoard::EDo::Arm && Hover != FScoreBoard::EDo::Free) { ResetTower(); } // 撃ち放題は、今の街のまま続ける
 		}
 	}
 	// 倒れるビルが空中で折れた瞬間に、自動で少しの間スローにする
 	AutoSlowLeft -= Real; AutoSlowWait -= Real;
-	// レーザーや柱の光が出ている間と、クラスターが降り終わるまではスローにしない（長引いて、音とずれるため）
-	const bool bBusy = (Beams.Num() && Beams.Last().Age < BeamHold) || (Orbits.Num() && Orbits.Last().Age < AimTime + PillarHold) || Clusters.Num() || Missiles.ContainsByPredicate([](const FMissile& M) { return M.bBomb; });
+	// レーザーや柱の光が出ている間、クラスターが降り終わるまで、戦車が走っている間はスローにしない（長引いて、音とずれるため）
+	const bool bBusy = (Beams.Num() && Beams.Last().Age < BeamHold) || (Orbits.Num() && Orbits.Last().Age < AimTime + PillarHold) || Clusters.Num() || Drive.Stage != FDrive::EStage::None || Missiles.ContainsByPredicate([](const FMissile& M) { return M.bBomb; });
 	if (bBusy) { AutoSlowLeft = 0; }
 	int32 Snaps = 0, Now = 0;
 	for (ATower* X : Towers) { Snaps += X->Snaps; Now += X->NumReleased(); }
@@ -1939,7 +1928,7 @@ void ASmashPawn::Tick(float Dt)
 	const double T0 = FPlatformTime::Seconds();
 	UpdateMissiles(Dt);
 	UpdateChain(Dt, Real);
-	Board.Tick(Dt, Real, Towers, Missiles.Num() + Seconds.Num() + Clusters.Num() + Orbits.Num(), Hover);
+	Board.Tick(Dt, Real, Towers, Missiles.Num() + Seconds.Num() + Clusters.Num() + Orbits.Num() + (Drive.Stage != FDrive::EStage::None), Hover);
 	CostPawn += FPlatformTime::Seconds() - T0;
 
 	// 外れた部材と窓の数に合わせて、崩れる音・地響き・ガラスの音を重ねる
@@ -1963,13 +1952,13 @@ void ASmashPawn::Tick(float Dt)
 	if (RumbleTimer > 1.0f && Rumble > 0.08f) { RumbleTimer = 0; Sound->Play(ESmash::Rumble, Tuning.Volume * Rumble); }
 	Sound->Update(Real, FMath::GetMappedRangeValueClamped(FVector2f(0.2f, 1), FVector2f(0.5f, 1), Slow));
 
-	if (Mode == EMode::Orbit) { TickOrbit(PC, Real); } else if (bTank) { TickTank(PC, Real); } else { TickHeli(PC, Real); }
+	if (Mode == EMode::Orbit) { TickOrbit(PC, Real); } else { TickHeli(PC, Real); }
 	UpdateBeams(Dt); // ヘリを動かした後に。先だと、発射口から1コマ分ずれる
 	const double T1 = FPlatformTime::Seconds();
 	UpdateDust(Dt);
 	CostDust += FPlatformTime::Seconds() - T1;
 	const double T2 = FPlatformTime::Seconds();
-	Replay.Record(Dt, Towers, Board.Points(), HeliPos, HeliRot, bTank, Drive.Hull);
+	Replay.Record(Dt, Towers, Board.Points(), HeliPos, HeliRot, TankNow());
 	Board.bScene = Replay.HasScene();
 	CostTape += FPlatformTime::Seconds() - T2;
 }
@@ -1978,7 +1967,6 @@ void ASmashPawn::StartReplay()
 {
 	Replay.Start(Towers, Tuning);
 	if (!Replay.IsOn()) { return; }
-	if (bTank) { SeeThrough(false); }
 	TViewAt = Tower->GetActorLocation(); TViewDist = 20000; TViewYaw = Aim.Yaw; TViewPitch = -28;
 	Replay.BestView(Towers, TViewAt, TViewDist, TViewYaw, TViewPitch);
 	if (FParse::Param(FCommandLine::Get(), TEXT("SameView"))) { TViewYaw = LastCamRot.Yaw; TViewPitch = LastCamRot.Pitch; TViewAt = LastCamPos + LastCamRot.Vector() * TViewDist; } // 確認用：遊んでいたときと同じ視点で流す
@@ -2004,8 +1992,7 @@ void ASmashPawn::StopReplay()
 	Replay.Stop();
 	Board.Conceal(false);
 	Freeze(false);
-	ShowRide(bTank);
-	if (bTank) { SeeThrough(true); }
+	ShowTank(TankNow().bOn);
 	const FVector Vel = HeliVel;
 	SetMode(Mode); // 操作の説明とカーソルを戻す
 	HeliVel = Vel;
@@ -2060,9 +2047,10 @@ void ASmashPawn::TickReplay(APlayerController* PC, float Real)
 	PlaceCamera(P, R, Real);
 	Replay.Play(Real, P, ViewAt, R, Hover);
 	FVector At = HeliPos; FRotator Turn = HeliRot;
-	bool bT = bTank; FQuat Hull = Drive.Hull;
-	Replay.HeliAt(At, Turn, bT, Hull);
-	ShowRide(bT);
-	if (bT) { PoseTank(At, Turn, Hull); } else { Heli->SetActorLocationAndRotation(At, Turn); }
+	FReplay::FTank Car;
+	Replay.HeliAt(At, Turn, Car);
+	Heli->SetActorLocationAndRotation(At, Turn);
+	ShowTank(Car.bOn);
+	if (Car.bOn) { PoseTank(Car.P, Car.Hull, Car.Size); }
 	Sound->Update(Real, Replay.Pitch());
 }
