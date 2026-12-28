@@ -1388,7 +1388,7 @@ void ASmashPawn::SetMode(EMode NewMode)
 	if (bBack) { RingAngle = HeliPos.Rotation().Yaw; RingOut = RingLift = RingPush = 0; LookOff = FRotator::ZeroRotator; } // 街の周りへ戻る
 	if (Mode == EMode::Orbit) { TYaw = Yaw = HeliPos.Rotation().Yaw; } // ヘリのいる方角から眺め始める
 	if (Hint) { Hint->SetText(FText::FromString(
-		Mode == EMode::Mouse ? TEXT("← →：回る　　↑ ↓：進む・戻る　　右クリック：止まる　　左クリック：撃つ　　スクロール：低く・高く　　左ドラッグ：見回す　　R：同じ街でやり直す　　V：操作を切り替える　　Esc：終了") :
+		Mode == EMode::Mouse ? TEXT("← →：回る　　↑ ↓：進む・戻る　　逆のキーか右クリック：止まる　　左クリック：撃つ　　スクロール：低く・高く　　左ドラッグ：見回す　　R：同じ街でやり直す　　V：操作を切り替える　　Esc：終了") :
 		Mode == EMode::Orbit ? TEXT("【眺める】クリック：ミサイル　　ドラッグ：回る　　スクロール：寄る・引く　　スペース：スロー　　R：同じ街でやり直す　　V：操作を切り替える　　Esc：終了") :
 		TEXT("【キーボード】マウス：狙う　　クリック：ミサイル　　W A S D：移動　　E / Q：上昇 / 下降　　スペース：スロー　　R：同じ街でやり直す　　V：操作を切り替える　　Esc：終了"))); }
 	if (Reticle) { Reticle->SetVisibility(Mode == EMode::Keys ? EVisibility::HitTestInvisible : EVisibility::Collapsed); }
@@ -1541,12 +1541,12 @@ FVector2D ASmashPawn::SteerByMouse(APlayerController* PC, float Real)
 	if (PC->WasInputKeyJustPressed(EKeys::MouseScrollDown)) { TRingZoom += 0.1f; }
 	TRingZoom = FMath::Clamp(TRingZoom, 0.f, 1.f);
 
-	// 左右で回り、上下で進む・戻る。離した後もしばらく動き続ける
+	// 左右で回り、上下で進む・戻る。離した後もしばらく動き続け、逆を1回押すと止まる
 	auto Down = [&](const FKey& A, const FKey& B) { return PC->IsInputKeyDown(A) || PC->IsInputKeyDown(B); };
 	auto Hit = [&](const FKey& A, const FKey& B) { return PC->WasInputKeyJustPressed(A) || PC->WasInputKeyJustPressed(B); };
 	FVector2D Push;
-	Push.X = Round.Step(Down(EKeys::Right, EKeys::D), Down(EKeys::Left, EKeys::A), Hit(EKeys::Right, EKeys::D), Hit(EKeys::Left, EKeys::A), Real, Tuning.Glide);
-	Push.Y = Forth.Step(Down(EKeys::Up, EKeys::W), Down(EKeys::Down, EKeys::S), Hit(EKeys::Up, EKeys::W), Hit(EKeys::Down, EKeys::S), Real, Tuning.Glide);
+	Push.X = Round.Step(Down(EKeys::Right, EKeys::D), Down(EKeys::Left, EKeys::A), Hit(EKeys::Right, EKeys::D), Hit(EKeys::Left, EKeys::A), true, Real, Tuning.Glide);
+	Push.Y = Forth.Step(Down(EKeys::Up, EKeys::W), Down(EKeys::Down, EKeys::S), Hit(EKeys::Up, EKeys::W), Hit(EKeys::Down, EKeys::S), FMath::Abs(RingGo) > Tuning.AheadSpeed * 0.25, Real, Tuning.Glide);
 	// 右ボタンを押したまま動かすと、押した所から離れるほど速く動く。動かさなければ止まる
 	if (PC->WasInputKeyJustPressed(EKeys::RightMouseButton)) { bStick = true; StickFrom = Mouse; }
 	if (!PC->IsInputKeyDown(EKeys::RightMouseButton)) { bStick = false; }
@@ -1560,15 +1560,23 @@ FVector2D ASmashPawn::SteerByMouse(APlayerController* PC, float Real)
 	return Push;
 }
 
-float FGlide::Step(bool bPlus, bool bMinus, bool bHitPlus, bool bHitMinus, float Dt, float Keep)
+float FGlide::Step(bool bPlus, bool bMinus, bool bHitPlus, bool bHitMinus, bool bMoving, float Dt, float Keep)
 {
+	constexpr float Turn = 1; // 止めるキーをこの秒数より長く押し続けたら、そのまま逆へ動く。この秒数のうちに押し直したら、初めから一番速く折り返す
 	if (bHitPlus) { Last = 1; }
 	if (bHitMinus) { Last = -1; }
 	const float Side = bPlus && bMinus ? Last : bPlus ? 1 : bMinus ? -1 : 0; // 両方押していたら、後から押したほう
+	Since += Dt;
+	if (Side * Power < 0 && bMoving && (Side > 0 ? bHitPlus : bHitMinus)) { Set(0); Brake = Side; Since = 0; }
+	if (Brake != 0)
+	{
+		if (Side == Brake && Since < Turn && !(Since > 0 && (Side > 0 ? bHitPlus : bHitMinus))) { return 0; }
+		Brake = 0;
+	}
 	if (Side != 0)
 	{
-		if (Side * Power < 0) { Held = 1.2f; } // 動いている間に逆を押したら、初めから一番速く折り返す
-		else if (Power == 0) { Held = 0; }
+		if (Side * Power < 0) { Power = Since = 0; } // 端で止まっているときなど。すぐ折り返す
+		if (Power == 0) { Held = Since < Turn ? 1.2f : 0; Since = 9; }
 		Held += Dt; Coast = 0;
 		return Power = Side * FMath::Lerp(0.5f, 1.f, FMath::SmoothStep(0.f, 1.2f, Held));
 	}

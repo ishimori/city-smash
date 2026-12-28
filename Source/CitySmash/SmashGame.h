@@ -21,8 +21,10 @@ public:
 struct FGlide
 {
 	float Power = 0, Coast = 0, Held = 0, Last = 1; // 今の強さ（-1〜1）、離してからの秒数、押している秒数、最後に押した向き
-	float Step(bool bPlus, bool bMinus, bool bHitPlus, bool bHitMinus, float Dt, float Keep);
-	void Set(float To) { Power = To; Coast = Held = 0; }
+	float Brake = 0, Since = 9;                     // 止めるために押しているキーの向き（0=止めていない）、止めるキーを押してからの秒数
+	/** bMoving=実際に動いているか。街の端で止まっているときは、逆を押したらすぐ戻る */
+	float Step(bool bPlus, bool bMinus, bool bHitPlus, bool bHitMinus, bool bMoving, float Dt, float Keep);
+	void Set(float To) { Power = To; Coast = Held = Brake = 0; }
 };
 
 UCLASS()
