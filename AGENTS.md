@@ -4,7 +4,7 @@
 
 ## プロジェクト概要
 
-街を壊し、崩れる様子を角度を変えて楽しむゲーム（仮称 city-smash）。このMac専用で、業務システムのSEONEとは無関係。
+街を壊し、崩れる様子を角度を変えて楽しむゲーム（仮称 city-smash）。このMac専用。
 
 - **技術スタック**: Unreal Engine 5.9（`/Users/Shared/Epic Games/UE_5.9`）、Xcode
 - **遊び方と操作**: `README.md`
