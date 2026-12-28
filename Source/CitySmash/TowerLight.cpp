@@ -1,6 +1,7 @@
 // 軽い崩れ方。見た目のかけらと柱の計算は本格的なビルと同じで、ぶつかり合いの計算だけを簡単な動きに置き換える。
 #include "City.h"
 #include "Tower.h"
+#include "Async/ParallelFor.h"
 #include "GeometryCollection/GeometryCollectionComponent.h"
 #include "GeometryCollectionProxyData.h"
 
@@ -52,10 +53,10 @@ double ATower::CostLight = 0, ATower::CostTick = 0;
 bool ATower::Crowded(int32 Spare) const
 {
 	if (Type->IsHuge()) { return true; }
-	int32 Busy = 0, Moving = 0, Around = 0;
-	for (const ATower* T : All) { if (T != this) { Busy += T->IsBusy(); Moving += T->NumMoving(); Around += T->bLight && T->bMoving; } }
+	int32 Busy = 0, Moving = 0, Nearby = 0;
+	for (const ATower* T : All) { if (T != this) { Busy += T->IsBusy(); Moving += T->NumMoving(); Nearby += T->bLight && T->bMoving; } }
 	// まわりで何棟も崩れている最中に細かい計算の1棟（破片2,000個以上）が重なると、上限を超える
-	return Busy >= Tuning.HeavyMax - Spare || Moving > Tuning.MovingMax || Around >= 10;
+	return Busy >= Tuning.HeavyMax - Spare || Moving > Tuning.MovingMax || Nearby >= 10;
 }
 
 void ATower::GoLight()
@@ -90,8 +91,8 @@ void ATower::Free(int32 e, const FVector& Vel)
 	{
 		FBit& B = Bits[s];
 		B.State = 1; B.Life = 0;
-		B.Vel = Vel + FMath::VRand() * FMath::FRandRange(50.f, 260.f);
-		B.Axis = FMath::VRand(); B.Spin = FMath::FRandRange(0.5f, 5.f);
+		B.Vel = Vel + Dice.VRand() * Dice.FRandRange(50.f, 260.f);
+		B.Axis = Dice.VRand(); B.Spin = Dice.FRandRange(0.5f, 5.f);
 	}
 	Pose[E.Bone].SetTranslation(FVector3f(0, 0, -1e6f)); // 部材としてはもう無い
 }
@@ -130,7 +131,7 @@ void ATower::LightTopple(int32 Storey, const FVector2D& Edge, const FVector2D& D
 {
 	if (!Chunks.IsValidIndex(LastCut)) { return; }
 	FChunk& C = Chunks[LastCut];
-	const FVector2D D = Dir.IsNearlyZero() ? FVector2D(FMath::VRand()).GetSafeNormal() : Dir;
+	const FVector2D D = Dir.IsNearlyZero() ? FVector2D(Dice.VRand()).GetSafeNormal() : Dir;
 	C.W = FVector::UpVector ^ FVector(D, 0) * (bHinge ? 0.1 : 0.05);
 	C.bHinge = bHinge;
 	C.Hinge = GetActorLocation() + FVector(Edge, (Storey + 1) * StoreyH - 35);
@@ -138,6 +139,13 @@ void ATower::LightTopple(int32 Storey, const FVector2D& Edge, const FVector2D& D
 
 double ATower::StandTop() const
 {
+	if (TopAt != GFrameCounter) { TopAt = GFrameCounter; TopZ = FindTop(); }
+	return TopZ;
+}
+
+double ATower::FindTop() const
+{
+	if (!bTouched && !Type->IsMark()) { return GetActorLocation().Z + Type->Floors * StoreyH; }
 	if (Type->IsMark())
 	{
 		double Z = 0;
@@ -171,16 +179,64 @@ void ATower::PushBits(const FVector& Center, const FVector& Dir, double Radius, 
 		const FVector P = Base + FVector(Pose[b].GetTranslation()), D = P - OnLine(Center, Dir, Length, P);
 		if (D.SizeSquared() > Radius * Radius * 1.7) { continue; }
 		const double Fall = FMath::Clamp(1.2 - D.Size() / (Radius * 1.6), 0.15, 1.0);
-		Bits[b].Vel += (D.GetSafeNormal() + FVector(0, 0, 0.35) + Dir * Blow(Length)) * Speed * Fall * FMath::FRandRange(0.5f, 1.2f);
+		Bits[b].Vel += (D.GetSafeNormal() + FVector(0, 0, 0.35) + Dir * Blow(Length)) * Speed * Fall * Dice.FRandRange(0.5f, 1.2f);
 		Bits[b].State = 1; Bits[b].Life = 0;
 	}
 	bMoving = true;
 }
 
+void ATower::StepAll(double Dt)
+{
+	static uint64 At = 0;
+	if (At == GFrameCounter) { return; }
+	At = GFrameCounter;
+	struct FClock { double T = FPlatformTime::Seconds(); ~FClock() { ATower::CostLight += FPlatformTime::Seconds() - T; } } Clock;
+
+	// 物理の部品：待っている隣のビルに1棟ずつ用意し、近くで何も起きなくなったら片づける
+	while (Soon.Num())
+	{
+		TWeakObjectPtr<ATower> T = Soon[0]; Soon.RemoveAt(0);
+		if (T.IsValid() && !T->bLight && !T->Comp->bSolid) { T->Solidify(); break; }
+	}
+	if (Soon.Num() == 0)
+	{
+		for (ATower* T : All) { if (T->Comp->bSolid && !T->bLight && !T->bTouched && T->WakeTimer > 5) { T->Comp->bSolid = false; T->Comp->DestroyPhysicsState(); break; } }
+	}
+
+	TArray<ATower*> Go;
+	for (ATower* T : All) { if (T->bLight && T->bMoving) { Go.Add(T); } else if (T->bLight) { T->Comp->Calm(true); } }
+	if (Go.Num() == 0) { return; }
+	ParallelFor(All.Num(), [](int32 i) { ATower* T = All[i]; T->Stand.Reset(); T->StandBoxes(T->Stand, 0); });
+	// 転がる目玉の建物はほかのビルを倒すので、手分けせずに後で進める
+	ParallelFor(Go.Num(), [&Go, Dt](int32 i) { if (!Go[i]->Type->IsMark()) { Go[i]->StepLight(Dt); } }, EParallelForFlags::Unbalanced);
+	for (ATower* T : Go) { if (T->Type->IsMark()) { T->StepLight(Dt); } T->Hand(); }
+}
+
+void ATower::Hand()
+{
+	const FVector Base = GetActorLocation();
+	for (const FFall& F : Falls)
+	{
+		const FElement& E = Elements[F.e];
+		FBit& B = Bits[F.s];
+		FVector P = F.P;
+		B.From = FTransform3f(F.Q, FVector3f(P - Base));
+		City::Land(P, 8 * E.Half.X * E.Half.Y * E.Half.Z / E.Shards.Num());
+		// 平たい面を下にして、少し傾いて止まる
+		const FVector Thin = E.Kind == EKind::Slab ? FVector::UpVector : E.Kind == EKind::Panel && E.Half.X > E.Half.Y ? FVector::RightVector : FVector::ForwardVector;
+		const FVector Up = (FVector::UpVector + FVector(Dice.FRandRange(-0.45f, 0.45f), Dice.FRandRange(-0.45f, 0.45f), 0)).GetSafeNormal();
+		const FQuat R = FQuat::FindBetweenNormals(Thin, Up) * FQuat(Thin, Dice.FRandRange(0.f, 6.28f));
+		B.To = FTransform3f(FQuat4f(R), FVector3f(P + FVector(0, 0, 35) - Base));
+		B.State = 2; B.Life = 0;
+	}
+	Falls.Reset();
+	if (bMeltDone && Melts.Num()) { Harden(); }
+	Comp->SetPose(MoveTemp(Ready), Around);
+}
+
 void ATower::StepLight(double Dt)
 {
 	if (!bMoving) { return; }
-	struct FClock { double T = FPlatformTime::Seconds(); ~FClock() { ATower::CostLight += FPlatformTime::Seconds() - T; } } Clock;
 	Dt = FMath::Min(Dt, 1 / 30.0);
 	const double G = 980 * Tuning.Gravity;
 	const FVector Base = GetActorLocation();
@@ -192,10 +248,9 @@ void ATower::StepLight(double Dt)
 	for (ATower* T : All)
 	{
 		if (T == this || FVector::DistSquared2D(T->GetActorLocation(), Base) > FMath::Square(9000.0)) { continue; }
-		TArray<FBox> Boxes; T->StandBoxes(Boxes, 30);
-		for (const FBox& B : Boxes) { Walls.Add({ B }); }
+		for (const FBox& B : T->Stand) { Walls.Add({ B.ExpandBy(FVector(30, 30, 0)) }); }
 	}
-	TArray<FBox> Mine; if (!Type->IsMark()) { StandBoxes(Mine, 0); }
+	TArray<FBox> Mine; if (!Type->IsMark()) { Mine = Stand; }
 	const double Stump = StandTop();
 	int32 StumpHits = 0;
 
@@ -290,7 +345,7 @@ void ATower::StepLight(double Dt)
 		for (int32 e = 0; e < Elements.Num(); ++e)
 		{
 			const FElement& E = Elements[e];
-			if (InChunk[e] == Standing && E.Kind != EKind::Foundation && E.Storey >= S) { Free(e, FVector(E.Center.X, E.Center.Y, 0).GetSafeNormal() * FMath::FRandRange(200.f, 900.f)); }
+			if (InChunk[e] == Standing && E.Kind != EKind::Foundation && E.Storey >= S) { Free(e, FVector(E.Center.X, E.Center.Y, 0).GetSafeNormal() * Dice.FRandRange(200.f, 900.f)); }
 		}
 	}
 
@@ -323,14 +378,7 @@ void ATower::StepLight(double Dt)
 				}
 				if (P.Z < City::Ground(P.Y) + City::Rubble(P.X, P.Y) + 30)
 				{
-					B.From = FTransform3f(Q, FVector3f(P - Base));
-					City::Land(P, 8 * E.Half.X * E.Half.Y * E.Half.Z / E.Shards.Num());
-					// 平たい面を下にして、少し傾いて止まる
-					const FVector Thin = E.Kind == EKind::Slab ? FVector::UpVector : E.Kind == EKind::Panel && E.Half.X > E.Half.Y ? FVector::RightVector : FVector::ForwardVector;
-					const FVector Up = (FVector::UpVector + FVector(FMath::FRandRange(-0.45f, 0.45f), FMath::FRandRange(-0.45f, 0.45f), 0)).GetSafeNormal();
-					const FQuat R = FQuat::FindBetweenNormals(Thin, Up) * FQuat(Thin, FMath::FRandRange(0.f, 6.28f));
-					B.To = FTransform3f(FQuat4f(R), FVector3f(P + FVector(0, 0, 35) - Base));
-					B.State = 2; B.Life = 0;
+					Falls.Add({ e, s, P, Q }); B.State = 4; // 積もる場所は Hand で決める
 				}
 				else { Pose[s] = FTransform3f(Q, FVector3f(P - Base)); }
 			}
@@ -346,9 +394,14 @@ void ATower::StepLight(double Dt)
 
 	if (bMelt && !bMeltDone) { bMoving = true; StepMelt(); }
 
-	TArray<FTransform> Out; Out.SetNumUninitialized(Pose.Num());
-	for (int32 b = 0; b < Pose.Num(); ++b) { Out[b] = FTransform(Pose[b]); }
-	Comp->SetRestState(MoveTemp(Out));
+	Ready.SetNumUninitialized(Pose.Num());
+	FBox3f Box(ForceInit);
+	for (int32 b = 0; b < Pose.Num(); ++b)
+	{
+		Ready[b] = FTransform(Pose[b]);
+		if (Pose[b].GetTranslation().Z > -9e5f) { Box += Pose[b].GetTranslation(); }
+	}
+	Around = FBox(Box).ExpandBy(400); // 部材の大きさの分
 }
 
 namespace
@@ -369,12 +422,12 @@ bool ATower::Melt(float Delay, const FVector& Core)
 	const FVector2D To(Core - Base), Side = Type->HalfAt(0);
 	const FVector2D Gap(FMath::Max(0.0, FMath::Abs(To.X) - Side.X), FMath::Max(0.0, FMath::Abs(To.Y) - Side.Y));
 	const bool bHit = Gap.Size() < 400; // 柱が直撃した。溶ける間もなく、芯から光って一気に落ちる
-	MeltRate = bHit ? 2.4f : FMath::FRandRange(0.92f, 1.08f);
-	MeltLean = bHit ? 0.35f : FMath::FRandRange(1.05f, 1.35f);
-	MeltDir = To.GetSafeNormal().GetRotated(FMath::FRandRange(-22.f, 22.f));
+	MeltRate = bHit ? 2.4f : Dice.FRandRange(0.92f, 1.08f);
+	MeltLean = bHit ? 0.35f : Dice.FRandRange(1.05f, 1.35f);
+	MeltDir = To.GetSafeNormal().GetRotated(Dice.FRandRange(-22.f, 22.f));
 	if (MeltDir.IsNearlyZero()) { MeltDir = FVector2D(1, 0); }
 	Comp->SetCustomPrimitiveDataFloat(3, Core.X); Comp->SetCustomPrimitiveDataFloat(4, Core.Y); Comp->SetCustomPrimitiveDataFloat(5, Gap.Size());
-	const float A = FMath::FRand() * 6.28f, B = FMath::FRand() * 6.28f, C = FMath::FRand() * 6.28f;
+	const float A = Dice.FRand() * 6.28f, B = Dice.FRand() * 6.28f, C = Dice.FRand() * 6.28f;
 	for (int32 e = 0; e < Elements.Num(); ++e)
 	{
 		const FElement& E = Elements[e];
@@ -387,7 +440,7 @@ bool ATower::Melt(float Delay, const FVector& Core)
 			const float Q = FMath::Atan2(P.Y, P.X), In = FMath::Max(FMath::Abs(P.X) / H.X, FMath::Abs(P.Y) / H.Y);
 			// 向きごとに、垂れる長さと広がる遠さを変える
 			const float N = 0.5f + 0.28f * FMath::Sin(3 * Q + A) + 0.22f * FMath::Sin(11 * Q + B), W = 0.5f + 0.3f * FMath::Sin(2 * Q + C) + 0.2f * FMath::Sin(7 * Q + A);
-			Melts.Add({ e, s, Pose[s], FMath::Clamp((In - 0.75f) / 0.2f, 0.f, 1.f), 200 + N * N * 2600, 0.55f + 0.6f * W, FMath::FRandRange(-1.f, 1.f) });
+			Melts.Add({ e, s, Pose[s], FMath::Clamp((In - 0.75f) / 0.2f, 0.f, 1.f), 200 + N * N * 2600, 0.55f + 0.6f * W, Dice.FRandRange(-1.f, 1.f) });
 		}
 	}
 	return true;
@@ -457,9 +510,13 @@ void ATower::StepMelt()
 			E.bStanding = false; E.bReleased = true;
 			Pose[E.Bone].SetTranslation(FVector3f(0, 0, -1e6f));
 		}
-		if (K.Edge > 0.5f && M > 0 && FMath::FRand() < 0.0011f) { SteamAt.Add(Base + FVector(P)); }
+		if (K.Edge > 0.5f && M > 0 && Dice.FRand() < 0.0011f) { SteamAt.Add(Base + FVector(P)); }
 	}
-	if (!bMeltDone) { return; }
+}
+
+void ATower::Harden()
+{
+	const FVector Base = GetActorLocation();
 	for (const FMelt& K : Melts)
 	{
 		FElement& E = Elements[K.e]; E.bStanding = false; E.bReleased = true;
@@ -468,4 +525,5 @@ void ATower::StepMelt()
 		City::Raise(P.X, P.Y, P.Z);
 	}
 	UE_LOGF(LogTemp, Display, "SMASH molten at=(%.0f,%.0f)", Base.X, Base.Y);
+	Melts.Reset();
 }

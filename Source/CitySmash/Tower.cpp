@@ -17,6 +17,8 @@
 #include "Misc/Parse.h"
 #include "Misc/Paths.h"
 #include "PBDRigidsSolver.h"
+#include "PrimitiveSceneProxy.h"
+#include "RenderingThread.h"
 #include "Physics/Experimental/PhysScene_Chaos.h"
 #include "PhysicsProxy/GeometryCollectionPhysicsProxy.h"
 #include "UObject/ConstructorHelpers.h"
@@ -238,7 +240,7 @@ void FTuning::Load()
 ATower::ATower()
 {
 	PrimaryActorTick.bCanEverTick = true;
-	Comp = CreateDefaultSubobject<UGeometryCollectionComponent>(TEXT("Tower"));
+	Comp = CreateDefaultSubobject<UTowerBody>(TEXT("Tower"));
 	Comp->SetMobility(EComponentMobility::Movable);
 	RootComponent = Comp;
 }
@@ -561,8 +563,11 @@ void ATower::Build(UTowerType* InType, const FTuning& InTuning)
 	WS->bGlobalGravitySet = true;
 	WS->GlobalGravityZ = -980.f * Tuning.Gravity;
 	Comp->SetCollisionProfileName(TEXT("BlockAll"));
+#if WITH_EDITOR
+	Type->Collection->CreateSimulationDataIfNeeded(); // 型ごとに1回だけ。遊んでいる最中に走ると、最初の1発で0.1秒引っかかる
+#endif
 	Comp->SetRestCollection(Type->Collection, true);
-	Comp->RecreatePhysicsState(); // 壊れにくさの設定は物理を作った後に写されるので、作り直して効かせる
+	Dice.Initialize(FMath::Rand());
 	Comp->MarkRenderStateDirty();
 }
 
@@ -608,7 +613,68 @@ void ATower::BeGhost()
 	SetActorHiddenInGame(true);
 }
 
-void ATower::SetGhostPose(TArray<FTransform>&& P) { Comp->SetRestState(MoveTemp(P)); }
+void ATower::SetGhostPose(TArray<FTransform>&& P)
+{
+	FBox B(ForceInit);
+	for (const FTransform& X : P) { if (X.GetTranslation().Z > -9e5) { B += X.GetTranslation(); } }
+	Comp->SetPose(MoveTemp(P), B.ExpandBy(400));
+}
+
+namespace
+{
+	// エンジンが外へ出していない RootSpaceBounds に触れるための、決まった書き方
+	template <typename Tag, typename Tag::Type M> struct TOpen { friend typename Tag::Type Get(Tag) { return M; } };
+	struct FRootBounds { typedef FBox UGeometryCollectionComponent::*Type; friend Type Get(FRootBounds); };
+	template struct TOpen<FRootBounds, &UGeometryCollectionComponent::RootSpaceBounds>;
+}
+
+void UTowerBody::SetPose(TArray<FTransform>&& P, const FBox& Box)
+{
+	// 根もとの部品は動かないので、入れた外枠がそのまま使われる
+	if (Box.IsValid) { this->*Get(FRootBounds()) = Box; }
+	Calm(false);
+	SetRestState(MoveTemp(P));
+}
+
+namespace
+{
+	struct FProxyFlag : FPrimitiveSceneProxy
+	{
+		static void Set(FPrimitiveSceneProxy* P, bool bOn) { static_cast<FProxyFlag*>(P)->bAlwaysHasVelocity = bOn; }
+	};
+}
+
+void UTowerBody::Calm(bool bOn)
+{
+	FPrimitiveSceneProxy* P = SceneProxy;
+	if (bOn ? P == Calmed : !Calmed) { return; }
+	Calmed = bOn ? P : nullptr;
+	if (P) { ENQUEUE_RENDER_COMMAND(TowerCalm)([P, bOn](FRHICommandListBase&) { FProxyFlag::Set(P, !bOn); }); }
+}
+
+TArray<TWeakObjectPtr<ATower>> ATower::Soon;
+
+void ATower::Solidify()
+{
+	if (bLight || Comp->bSolid) { return; }
+	const double T0 = FPlatformTime::Seconds();
+	Comp->bSolid = true;
+	Comp->RecreatePhysicsState();
+	SolidAt = GFrameCounter;
+	WakeTimer = 0;
+	UE_LOGF(LogTemp, Display, "SMASH solid %.1fms", (FPlatformTime::Seconds() - T0) * 1000);
+}
+
+/** 細かく崩れるビルの破片が当たる、まわりのビルにも用意する（近い順に1コマ1棟） */
+void ATower::SolidifyAround()
+{
+	if (Age - AroundAge < 3) { return; }
+	AroundAge = Age;
+	TArray<ATower*> Near;
+	for (ATower* T : All) { if (T != this && !T->bLight && FVector::DistSquared2D(T->GetActorLocation(), GetActorLocation()) < FMath::Square(9000.0)) { Near.Add(T); T->WakeTimer = 0; } }
+	Near.Sort([this](const ATower& A, const ATower& B) { return FVector::DistSquared2D(A.GetActorLocation(), GetActorLocation()) < FVector::DistSquared2D(B.GetActorLocation(), GetActorLocation()); });
+	for (ATower* T : Near) { if (!T->Comp->bSolid) { Soon.AddUnique(T); } }
+}
 
 void ATower::GetLook(float (&Look)[8]) const
 {
@@ -713,6 +779,12 @@ void ATower::Blast(const FVector& Center, const FVector& Dir, float PushScale, f
 {
 	if (bMelt || (Length <= 0 && !InReach(Center))) { return; }
 	if (Type->IsMark()) { GoLight(); ShotDir = Dir; }
+	if (!bLight)
+	{
+		// 物理の用意には数コマかかるので、少し待ってから壊す
+		Solidify(); SolidifyAround();
+		if (GFrameCounter - SolidAt < 3) { Late.Add({ 3, [this, Center, Dir, PushScale, Size, Length]() { Blast(Center, Dir, PushScale, Size, Length); } }); return; }
+	}
 	ReadState();
 	const TArray<FTransform3f>& CS = Poses();
 	FRandomStream Rng(FMath::Rand());
@@ -848,6 +920,7 @@ void ATower::Solve(float Dt)
 				const double Ratio = W[S] * (1.0 / n + (R | G)) / Design;
 				if (Ratio > Tuning.ColumnCapacity)
 				{
+					bStrain = true;
 					Elements[e].Damage += (Ratio - Tuning.ColumnCapacity) * Tuning.FailSpeed * Dt;
 					if (Elements[e].Damage > 1) { Fail.Add(e); }
 				}
@@ -983,6 +1056,9 @@ void ATower::Thaw(const FBox& Area)
 
 void ATower::RememberPositions()
 {
+	const bool bStill = bLight && !bMoving;
+	if (bStill && bKept) { return; }
+	bKept = bStill;
 	const TArray<FTransform3f>& CS = Poses();
 	LastPos.SetNumUninitialized(Elements.Num());
 	for (int32 e = 0; e < Elements.Num(); ++e) { LastPos[e] = CS[Elements[e].Bone].GetTranslation(); }
@@ -990,7 +1066,7 @@ void ATower::RememberPositions()
 
 bool ATower::PressOn(ATower& Other, float Dt)
 {
-	if (Other.bFallen || Other.bShoved || Other.bMelt || Other.StandingRatio() < 0.35f || Dt <= 0 || LastPos.Num() != Elements.Num()) { return false; }
+	if (Other.bFallen || Other.bShoved || Other.bMelt || Dt <= 0 || LastPos.Num() != Elements.Num()) { return false; }
 	const UTowerType& O = *Other.Type;
 	const FVector OBase = Other.GetActorLocation(), Base = GetActorLocation();
 	const FBox Box = FBox(OBase - FVector(O.Foot(), 0), OBase + FVector(O.Foot(), Other.Height())).ExpandBy(FVector(170, 170, 0));
@@ -1000,8 +1076,7 @@ bool ATower::PressOn(ATower& Other, float Dt)
 		const FVector2D H = O.HalfAt(L.Z) + FVector2D(170, 170);
 		return L.Z > 0 && L.Z < Other.Height() && FMath::Abs(L.X) < H.X && FMath::Abs(L.Y) < H.Y;
 	};
-	Other.Load = FMath::Max(0.f, Other.Load - 3 * Dt); // 軽くもたれているだけなら倒れない
-	if (!Comp->Bounds.GetBox().Intersect(Box)) { return false; }
+	if (!Comp->Bounds.GetBox().Intersect(Box) || Other.StandingRatio() < 0.35f) { return false; }
 
 	// ひとかたまりのまま倒れてきて、隣の壁に触れている部材を集める
 	const TArray<FTransform3f>& CS = Poses();
@@ -1054,6 +1129,17 @@ void ATower::Knock(const FVector& Mid, const FVector& D)
 	Break(Crush, {});
 }
 
+bool ATower::IsNearDebris() const
+{
+	static TArray<FVector> Rough; static uint64 At = 0;
+	if (At != GFrameCounter)
+	{
+		At = GFrameCounter; Rough.Reset();
+		for (const ATower* T : All) { if (!T->bLight && T->bTouched && (T->IsBusy() || T->Frozen->Moving.load() > 0)) { Rough.Add(T->GetActorLocation()); } }
+	}
+	return Rough.ContainsByPredicate([this](const FVector& P) { return FVector::DistSquared2D(P, GetActorLocation()) < FMath::Square(20000.0); });
+}
+
 void ATower::Tick(float Dt)
 {
 	struct FClock { double T = FPlatformTime::Seconds(); ~FClock() { ATower::CostTick += FPlatformTime::Seconds() - T; } } Clock;
@@ -1063,21 +1149,28 @@ void ATower::Tick(float Dt)
 	Age += Dt; SettleTimer += Dt;
 	if (bMelt) { HeatUp(Dt); }
 	if (Lit > 0 && !Chunks.ContainsByPredicate([](const FChunk& C) { return C.Roll >= 0 && !C.bRest; }) && (bFallen || bMelt || LostKg > FullMass() * 0.04)) { SetLit(FMath::Max(0.f, Lit - Dt / 2.5f)); } // 停電
-	if (bLight) { StepLight(Dt); }
-	else if (bTouched && SettleTimer > (Frozen->Moving.load() > 1500 ? 0.12f : 0.25f) && !FParse::Param(FCommandLine::Get(), TEXT("NoSettle"))) { SettleTimer = 0; Settle(); }
-	if (!bTouched && WakeTimer > 0.1f) { WakeTimer = 0; ReadState(); bTouched = NumReleased() > 0; if (bTouched) { Reveal(); } }
+	StepAll(Dt);
+	if (!bLight && bTouched && SettleTimer > (Frozen->Moving.load() > 1500 ? 0.12f : 0.25f) && !FParse::Param(FCommandLine::Get(), TEXT("NoSettle"))) { SettleTimer = 0; Settle(); }
+	if (!bTouched && WakeTimer > 0.1f && Comp->bSolid && IsNearDebris()) { WakeTimer = 0; ReadState(); bTouched = NumReleased() > 0; if (bTouched) { Reveal(); } }
+	for (int32 i = 0; i < Late.Num(); ++i)
+	{
+		if (--Late[i].Delay <= 0) { TFunction<void()> Run = MoveTemp(Late[i].Run); Late.RemoveAt(i--); Run(); }
+	}
 	for (int32 i = Pending.Num() - 1; i >= 0; --i)
 	{
 		if (--Pending[i].Delay <= 0) { TFunction<void()> Run = MoveTemp(Pending[i].Run); Pending.RemoveAt(i); Run(); }
 	}
 	SolveTimer += Dt;
+	if (bQuiet && bLight && !bMoving) { SolveTimer = 0; } // 止まっていて、傷んでいく柱もない
 	if (bTouched && SolveTimer > 0.05f) {
+		bStrain = false;
 		if (Type->IsMark()) { if (!bMelt) { GoLight(); StepParts(SolveTimer); } }
 		else if (!bMelt) { Solve(SolveTimer); SnapFalling(); } // 溶けるビルは柱で支えない
 		SolveTimer = 0;
 		double Sum = 0;
 		for (const FElement& E : Elements) { if (!E.bStanding && E.Kind != EKind::Foundation) { Sum += E.Mass; } }
 		LostKg = FMath::Max(LostKg, Sum);
+		bQuiet = bLight && !bMoving && !bStrain && !Type->IsMark();
 	}
 	else if (!bTouched) { SolveTimer = 0; }
 }
@@ -1129,9 +1222,11 @@ float ATower::StandingRatio() const
 
 int32 ATower::NumReleased() const
 {
-	int32 N = 0;
-	for (const FElement& E : Elements) { N += E.bReleased; }
-	return N;
+	if (bQuiet && bLight && !bMoving) { return Released; } // 止まっている
+	if (!bTouched && !Comp->bSolid) { return 0; }
+	Released = 0;
+	for (const FElement& E : Elements) { Released += E.bReleased; }
+	return Released;
 }
 
 void ATower::AddStatus(int32& Standing, int32& Free, int32& Active, int32& Total) const

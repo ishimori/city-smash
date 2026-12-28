@@ -51,6 +51,6 @@ private:
 	TArray<int32> Moving;
 	bool bTape = true;
 	void Note(int32 i);
-	static constexpr int32 PerPark = 11, MaxParks = 24;
+	static constexpr int32 PerPark = 11, MaxParks = 120;
 	int32 FirstPark = 0; // 公園用に取ってある木の、最初の番号
 };

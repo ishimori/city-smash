@@ -16,11 +16,17 @@ static const FLinearColor White(1, 1, 1), Orange(1, 0.55f, 0.1f), Pale(0.75f, 0.
 const FScoreBoard::FArm FScoreBoard::Arm[] = { { TEXT("ミサイル"), 0, MaxAmmo }, { TEXT("レーザー"), 600000, 3 }, { TEXT("クラスター爆弾"), 1500000, 2 }, { TEXT("衛星からの一撃"), 3000000, 1 } };
 static FText Num(int64 N, const TCHAR* Unit) { return FText::FromString(FText::AsNumber(N).ToString() + Unit); }
 
-void FScoreBoard::Begin(const FString& InSaveFile, bool bInChallenge)
+void FScoreBoard::Begin(const FString& InSaveFile, const FString& InOldFile, bool bInChallenge)
 {
 	SaveFile = InSaveFile;
 	bChallenge = bInChallenge;
 	FString S;
+	if (!InOldFile.IsEmpty() && FFileHelper::LoadFileToString(S, *InOldFile))
+	{
+		// 合計は引き継ぐ。手に入れた武器を失わないように
+		TArray<FString> P; S.ParseIntoArrayWS(P);
+		if (P.Num() >= 2) { OldBest = FCString::Atoi64(*P[0]); Total = FCString::Atoi64(*P[1]); }
+	}
 	if (!SaveFile.IsEmpty() && FFileHelper::LoadFileToString(S, *SaveFile))
 	{
 		TArray<FString> P; S.ParseIntoArrayWS(P);
@@ -233,7 +239,7 @@ void FScoreBoard::Show()
 	AmmoText->SetText(FText::FromString(!bChallenge ? FString(TEXT("撃ち放題")) : Ammo > 0 ? FString::Printf(TEXT("残り %d 発"), Ammo) : FString(bDone ? TEXT("弾切れ") : TEXT("弾切れ　崩れ終わるのを待っています"))));
 	AmmoText->SetColorAndOpacity(bChallenge && Ammo <= 5 ? Orange : White);
 	auto Points = [](int64 N) { return N > 0 ? FText::AsNumber(N).ToString() + TEXT(" 点") : FString(TEXT("まだなし")); };
-	BestText->SetText(Best > 0 ? FText::FromString(TEXT("この街のベスト ") + Points(CityBest()) + (Kind < 0 ? FString() : TEXT("　　全部の街 ") + Points(Best))) : FText::GetEmpty());
+	BestText->SetText(Best > 0 ? FText::FromString(TEXT("この街のベスト ") + Points(CityBest()) + (Kind < 0 ? FString() : TEXT("　　全部の街 ") + Points(Best))) : OldBest > 0 ? FText::FromString(TEXT("広い街の記録はまだなし　　前の広さのベスト ") + Points(OldBest)) : FText::GetEmpty());
 	SwitchText->SetText(FText::FromString(bChallenge ? TEXT("撃ち放題にする") : TEXT("30発勝負をはじめる")));
 	for (int32 i = 0; i < Arms; ++i)
 	{

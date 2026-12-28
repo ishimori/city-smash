@@ -63,7 +63,7 @@ FLayout FLayout::Make(int32 No)
 
 	// 高い所（0〜1の高さで、0.5より上が高いビル）
 	const float X = Lay.FRandRange(0.25f, 0.75f), Y = Lay.FRandRange(0.35f, 0.7f);
-	const int32 Wall = Lay.RandRange(1, 2);
+	const int32 Wall = Lay.RandRange(2, 3);
 	int32 ParkTop = Rows;
 	auto Shape = [&](float U, float V, int32 R) -> float
 	{
@@ -75,21 +75,22 @@ FLayout FLayout::Make(int32 No)
 		case 3: return R > ParkTop ? 0.f : 0.75f;                               // 眺め始める側は低くして、公園を見せる
 		case 4: return 0.35f;
 		case 5: return R < Wall ? 1.f : 0.f;
-		case 6: return 0.45f + 0.6f * Hill(U, V, X, Y, 0.45f);
+		case 6: return 0.45f + 0.6f * FMath::Max(Hill(U, V, X, Y, 0.34f), Hill(U, V, 1 - X, 1.05f - Y, 0.24f)); // 高い所が2つ
 		default: return 0.3f + 0.6f * FMath::Max(Hill(U, V, X, Y, 0.35f), Hill(U, V, 1 - X, 1 - Y, 0.25f));
 		}
 	};
 
 	// 公園と運河
-	if (K == 3) { const int32 C0 = Lay.RandRange(2, 4), R0 = Lay.RandRange(2, 3); ParkTop = R0 + 3; for (int32 R = R0; R < R0 + 4; ++R) for (int32 C = C0; C < C0 + 6; ++C) { At(R, C) = Park; } }
-	else if (K == 4) { const int32 R0 = Lay.RandRange(3, 5); for (int32 C = 0; C < Cols; ++C) { At(R0, C) = Water; At(R0 - 2, C) = Water; } }
-	else { for (int32 k = Lay.RandRange(0, 2); k > 0; --k) { At(Lay.RandRange(0, Rows - 2), Lay.RandRange(0, Cols - 1)) = Park; } } // 見始める一番上の列には作らない
-	const int32 Lone = K == 0 ? FMath::RoundToInt32(Y * Rows) * Cols + FMath::RoundToInt32(X * Cols) : -1;
+	if (K == 3) { const int32 C0 = Lay.RandRange(5, 7), R0 = Lay.RandRange(4, 6); ParkTop = R0 + 7; for (int32 R = R0; R < R0 + 8; ++R) for (int32 C = C0; C < C0 + 12; ++C) { At(R, C) = Park; } }
+	else if (K == 4) { const int32 R0 = Lay.RandRange(1, 2); for (int32 R = R0; R < R0 + 12; R += 3) for (int32 C = 0; C < Cols; ++C) { At(R, C) = Water; } }
+	else { for (int32 k = Lay.RandRange(3, 7); k > 0; --k) { At(Lay.RandRange(0, Rows - 2), Lay.RandRange(0, Cols - 1)) = Park; } } // 見始める一番上の列には作らない
+	TArray<int32> Lone; // 巨塔。離して4本
+	if (K == 0) { for (int32 k = 0; k < 4; ++k) { Lone.Add(((k / 2 ? 9 : 2) + Lay.RandRange(0, 3)) * Cols + (k % 2 ? 15 : 3) + Lay.RandRange(0, 5)); } }
 
 	for (int32 i = 0; i < Lots; ++i)
 	{
 		const int32 R = i / Cols, C = i % Cols;
-		if (i == Lone) { L.Type[i] = 14; L.Shade[i] = 8; continue; }
+		if (Lone.Contains(i)) { L.Type[i] = 14; L.Shade[i] = 8; continue; }
 		if (L.Type[i] < 0) { continue; }
 		const float U = (float)C / (Cols - 1), V = (float)R / (Rows - 1);
 		const bool bTall = Shape(bFlip ? 1 - U : U, V, R) + Lay.FRandRange(-0.2f, 0.2f) > 0.5f;
@@ -104,22 +105,31 @@ FLayout FLayout::Make(int32 No)
 		L.Shade[i] = Colors[Lay.RandHelper(Colors.Num())];
 	}
 
-	// 目玉の建物。見始める画面の真ん中あたりに置き、手前（坂の上の側）は公園か低い建物にして隠れないようにする
-	const int32 Mark = FirstMark + K, Wide = IsWide(Mark) ? 2 : 1;
-	int32 R = 5, C = Wide == 2 ? 6 : Lay.RandRange(6, 7);
-	if (K == 3) { R = ParkTop - 1; C = At(R, 8) == Park ? 6 : 4; } // 手前の右どなりまで公園の所
-	if (At(R, C) == Water || K == 5) { R = 4; }
-	if (R * Cols + C == Lone) { C = 13 - C; }
-	for (int32 a = 0; a < Wide; ++a) { At(R, C + a) = a ? Taken : Mark; L.Shade[R * Cols + C + a] = 0; }
-	for (int32 r = R + 1; r < Rows && K != 3; ++r) for (int32 c = C; c <= FMath::Min(Cols - 1, C + Wide); ++c)
+	// 目玉の建物は4つ。手前（坂の上の側）は公園か低い建物にして、隠れないようにする。Deep=何列先まで低くするか
+	auto Place = [&](int32 Mark, int32 R, int32 C, int32 Deep)
 	{
-		const int32 i = r * Cols + c;
-		if (i == Lone || L.Type[i] == Water) { continue; }
-		if (r == R + 1 && c < C + Wide) { L.Type[i] = Park; continue; }
-		static const int32 Small[] = { 6, 12, 13 };
-		for (int32 k = 0; k < 3; ++k) { L.Type[i] = Small[(k + r + c) % 3]; if (!Clash(L.Type, i, L.Type[i])) { break; } }
-		L.Shade[i] = Of.LowColor[Lay.RandHelper(Of.LowColor.Num())];
-	}
+		const int32 Wide = IsWide(Mark) ? 2 : 1;
+		auto Free = [&](int32 r, int32 c) { const int32 T = At(r, c); return T != Water && T != Taken && T < FirstMark && !Lone.Contains(r * Cols + c); };
+		while (R > 1 && !(Free(R, C) && Free(R, C + Wide - 1))) { --R; }
+		for (int32 a = 0; a < Wide; ++a) { At(R, C + a) = a ? Taken : Mark; L.Shade[R * Cols + C + a] = 0; }
+		for (int32 r = R + 1; r <= FMath::Min(Rows - 1, R + Deep); ++r) for (int32 c = C; c <= FMath::Min(Cols - 1, C + Wide); ++c)
+		{
+			const int32 i = r * Cols + c;
+			if (!Free(r, c) || (K == 3 && L.Type[i] == Park)) { continue; }
+			if (r == R + 1 && c < C + Wide) { L.Type[i] = Park; continue; }
+			static const int32 Small[] = { 6, 12, 13 };
+			for (int32 k = 0; k < 3; ++k) { L.Type[i] = Small[(k + r + c) % 3]; if (!Clash(L.Type, i, L.Type[i])) { break; } }
+			L.Shade[i] = Of.LowColor[Lay.RandHelper(Of.LowColor.Num())];
+		}
+	};
+	// その街の目玉は、見始める画面の真ん中あたりに
+	const int32 Mark = FirstMark + K;
+	if (K == 3) { Place(Mark, ParkTop - 1, 12, 0); } // 手前の右どなりまで公園の所
+	else { Place(Mark, K == 5 ? 10 : 11, IsWide(Mark) ? 12 : Lay.RandRange(12, 13), Rows); }
+	// ほかの3つは、左・右・海の側に散らす。どれが来るかは街ごとにちがう
+	TArray<int32> More; for (int32 k = 0; k < Themes; ++k) { if (k != K) { More.Add(k); } }
+	const int32 Spot[3][2] = { { K == 3 ? 12 : 8, 2 }, { K == 3 ? 12 : 8, 19 }, { K == 3 ? 2 : 4, 10 } };
+	for (const int32* P : Spot) { const int32 k = Lay.RandHelper(More.Num()); Place(FirstMark + More[k], P[0] + Lay.RandRange(-1, 1), P[1] + Lay.RandRange(0, 2), 2); More.RemoveAt(k); }
 	return L;
 }
 

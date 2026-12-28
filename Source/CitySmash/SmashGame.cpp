@@ -49,9 +49,9 @@ public:
 };
 
 /** 向こう岸の丘（X、Y、広さ、高さ） */
-static const FVector4 Hills[] = { FVector4(-52000, -78000, 34000, 5200), FVector4(-6000, -90000, 42000, 7600), FVector4(46000, -76000, 30000, 4300) };
+static const FVector4 Hills[] = { FVector4(-80000, -116000, 50000, 7000), FVector4(-9000, -134000, 62000, 10500), FVector4(72000, -112000, 45000, 6000) };
 
-static constexpr double AimReach = 90000; // 狙える一番遠い所。一番遠くへ下がっても、街の向こう端に届く
+static constexpr double AimReach = 170000; // 狙える一番遠い所。一番遠くへ下がっても、街の向こう端に届く
 static constexpr float Spacing = 3500; // ビルの間隔（隣の壁まで約14m）
 
 /** 線分が地面か水面に当たる位置（0〜1。当たらなければ2） */
@@ -200,12 +200,14 @@ void ASmashPawn::BeginPlay()
 	Replay.Begin(GetWorld(), Street, Dust, Sound);
 	{
 		// 自動確認では、遊んだ人の記録を書き換えない（-ScoreFile= で別のファイルを使える）
-		FString File, Skip;
+		FString File, Before, Skip;
 		const TCHAR* Cmd = FCommandLine::Get();
-		if (!FParse::Value(Cmd, TEXT("-ScoreFile="), File) && !FParse::Value(Cmd, TEXT("-Keys="), Skip) && !FParse::Value(Cmd, TEXT("-Auto="), Skip) && !FParse::Value(Cmd, TEXT("-Shots="), Skip)) { File = TEXT("Score.txt"); }
+		if (!FParse::Value(Cmd, TEXT("-ScoreFile="), File) && !FParse::Value(Cmd, TEXT("-Keys="), Skip) && !FParse::Value(Cmd, TEXT("-Auto="), Skip) && !FParse::Value(Cmd, TEXT("-Shots="), Skip)) { File = TEXT("ScoreWide.txt"); Before = TEXT("Score.txt"); } // 街を4倍に広げてからの記録は別のファイルに残す
+		FParse::Value(Cmd, TEXT("-OldScoreFile="), Before);
 		if (!File.IsEmpty() && FPaths::IsRelative(File)) { File = FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / File); } // フォルダを書かなければ Saved の中
+		if (!Before.IsEmpty() && FPaths::IsRelative(Before)) { Before = FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / Before); }
 		UE_LOGF(LogTemp, Display, "SMASH score file: %ls", *File);
-		Board.Begin(File, !FParse::Param(Cmd, TEXT("Free")));
+		Board.Begin(File, Before, !FParse::Param(Cmd, TEXT("Free")));
 	}
 	MakeSky();
 	CityNo = NextCity();
@@ -294,8 +296,9 @@ void ASmashPawn::MakeGround()
 		Box(FVector(-Wide, Y0, Z), FVector(Wide, FMath::Min(Y1, Y + City::Flat), Z + 4), Road, false);
 		// 左右と奥の、遠くの陸地（眺めるだけ）
 		const double Next = R == City::Rows - 1 ? End : City::RowY(R + 1) - City::Flat;
-		for (int32 Side : { -1, 1 }) { Box(FVector(Side < 0 ? -End : Far, Y0, -3500), FVector(Side < 0 ? -Far : End, Next, Z), Grass, false); }
-		if (R == City::Rows - 1) { Box(FVector(-Far, Far, -3500), FVector(Far, End, Z), Grass, false); continue; }
+		// 左右に分けて置くと、向きによって片方が描かれず、陸地に暗い穴があく。1枚で街の下まで通す
+		Box(FVector(-End, Y0, -3500), FVector(End, Next, Z - 3), Grass, false);
+		if (R == City::Rows - 1) { continue; }
 		// 上の段への坂
 		const double Run = City::RowGap - 2 * City::Flat, Len = FMath::Sqrt(Run * Run + City::Step * City::Step), Roll = FMath::RadiansToDegrees(FMath::Atan2(City::Step, Run));
 		const FVector Mid(0, Y + City::RowGap / 2, Z + City::Step / 2);
@@ -316,7 +319,7 @@ void ASmashPawn::MakeGround()
 		Box(FVector(FStreet::AveX(k) + FStreet::AveHalf(k), Y - FStreet::Curb, Z), FVector(FStreet::AveX(k + 1) - FStreet::AveHalf(k + 1), Y + FStreet::Curb, Z + 16), Pad, false);
 	}
 	// 湾にかかるつり橋と、向こう岸の丘（眺めるだけで壊れない）
-	const double By = City::Quay - 19000, Deck = 1500, Pylon = 11000, Tall = 8500;
+	const double By = City::Quay - 19000, Deck = 1500, Pylon = 17000, Span = 16000, Tall = 8500;
 	Box(FVector(-150000, By - 500, Deck), FVector(150000, By + 500, Deck + 250), Steel, false);
 	auto Cable = [&](const FVector& A, const FVector& B, double Thick)
 	{
@@ -332,9 +335,9 @@ void ASmashPawn::MakeGround()
 	auto Sag = [&](double X)
 	{
 		const double A = FMath::Abs(X);
-		return A < Pylon ? 2100 + (Tall - 2100) * FMath::Square(A / Pylon) : FMath::Lerp(Tall, Deck, FMath::Min(1.0, (A - Pylon) / 11000));
+		return A < Pylon ? 2100 + (Tall - 2100) * FMath::Square(A / Pylon) : FMath::Lerp(Tall, Deck, FMath::Min(1.0, (A - Pylon) / Span));
 	};
-	for (int32 k : { -1, 1 }) for (double X = -22000; X < 22000; X += 1100)
+	for (int32 k : { -1, 1 }) for (double X = -33000; X < 33000; X += 1100)
 	{
 		const double Y = By + k * 520;
 		Cable(FVector(X, Y, Sag(X)), FVector(X + 1100, Y, Sag(X + 1100)), 1.6);
@@ -446,7 +449,7 @@ void ASmashPawn::ResetTower()
 	Dust.Clear();
 	Street.Reset();
 	for (ATower* T : Towers) { T->Destroy(); }
-	Towers.Reset(); Star = nullptr;
+	Towers.Reset(); Star = nullptr; Stars.Reset();
 	if (bAuto) { int32 Seed = 1; FParse::Value(FCommandLine::Get(), TEXT("-Seed="), Seed); FMath::RandInit(Seed); }
 	Tuning = FTuning();
 	Tuning.Load();
@@ -491,7 +494,7 @@ void ASmashPawn::ResetTower()
 		if (Plan[i] < 0) { continue; } // 公園と運河
 		const FVector At = FLayout::IsWide(Plan[i]) ? (Lot(i) + Lot(i + 1)) / 2 : Lot(i);
 		ATower* T = GetWorld()->SpawnActor<ATower>(At, FRotator::ZeroRotator);
-		if (Types[Plan[i]]->IsMark()) { Star = T; }
+		if (Types[Plan[i]]->IsMark()) { Stars.Add(T); if (Plan[i] == FLayout::FirstMark + CityNo % FLayout::Themes) { Star = T; } }
 		T->Build(Types[Plan[i]], Tuning);
 		T->Paint(Map.Shade[i]);
 		T->SetLit(Lit);
@@ -523,9 +526,9 @@ void ASmashPawn::ResetTower()
 	}
 	Street.SetParks(Green);
 	TArray<FBox2D> Squares;
-	if (Star) for (const FPad& P : Star->Kind().Pads)
+	for (ATower* X : Stars) for (const FPad& P : X->Kind().Pads)
 	{
-		const FVector At = Star->GetActorLocation() + P.At;
+		const FVector At = X->GetActorLocation() + P.At;
 		Parks.Add(SpawnShape(P.bRound ? TEXT("/Engine/BasicShapes/Cylinder.Cylinder") : TEXT("/Engine/BasicShapes/Cube.Cube"), At, P.Half / 50, P.Color, false));
 		Squares.Add(FBox2D(FVector2D(At - P.Half), FVector2D(At + P.Half)).ExpandBy(120));
 	}
@@ -538,7 +541,7 @@ void ASmashPawn::ResetTower()
 	{
 		StartRing(); // 新しい街は、どこに高いビルがあるか見渡せる所から始める
 		static const TCHAR* When[FLayout::Hours] = { TEXT("昼"), TEXT("夕暮れ"), TEXT("夜") };
-		Announce(FString::Printf(TEXT("%s（%s）"), Map.Name, When[Hour]) + (Star ? FString::Printf(TEXT("\n目玉は %s"), Star->Kind().Name) : FString()));
+		Announce(FString::Printf(TEXT("%s（%s）"), Map.Name, When[Hour]) + (Star ? FString::Printf(TEXT("\n目玉は %s など%dつ"), Star->Kind().Name, Stars.Num()) : FString()));
 	}
 	SeenCity = CityNo;
 	// 建て直した壁の中に閉じ込められないように、ビルの外へ出す
@@ -1145,18 +1148,18 @@ void ASmashPawn::UpdateChain(float Dt, float Real)
 	BannerLeft -= Real;
 	if (Banner && !BannerText.IsEmpty()) { Banner->SetText(FText::FromString(BannerText)); BannerText.Reset(); }
 	if (Banner) { Banner->SetVisibility(BannerLeft > 0 ? EVisibility::HitTestInvisible : EVisibility::Collapsed); }
-	if (Star)
+	for (ATower* Mark : Stars)
 	{
 		// 目玉の建物が起こす爆発・地響き・水しぶき
-		for (const FVector& P : TArray<FVector>(MoveTemp(Star->Bombs))) { BlastAt(P, P, FVector(0, 0, 1), 1.9f); Explode(P); Explode(P + FVector(0, 0, 500)); }
-		for (const FVector& P : Star->Thuds) { Sound->Play(ESmash::Thud, Tuning.Volume * Loud(P)); Street.Kick(P, 1500, 1500); for (int32 i = 0; i < 9; ++i) { const FVector V = FMath::VRand().GetSafeNormal2D(); Dust.Add(P + V * 500, V * FMath::FRandRange(500.f, 1300.f) + FVector(0, 0, 120), 700, 1900, 5, 0.8f * Tuning.Dust); } }
-		for (const FVector& P : Star->Splashes) { Sound->Play(ESmash::Thud, Tuning.Volume * Loud(P)); for (int32 i = 0; i < 26; ++i) { const FVector V = FMath::VRand().GetSafeNormal2D(); Dust.Add(P + V * FMath::FRandRange(200.f, 900.f), V * FMath::FRandRange(200.f, 900.f) + FVector(0, 0, FMath::FRandRange(900.f, 3400.f)), 450, 1100, 2.6f, 0.95f, 1.6f); } }
-		Star->Bombs.Reset(); Star->Thuds.Reset(); Star->Splashes.Reset();
+		for (const FVector& P : TArray<FVector>(MoveTemp(Mark->Bombs))) { BlastAt(P, P, FVector(0, 0, 1), 1.9f); Explode(P); Explode(P + FVector(0, 0, 500)); }
+		for (const FVector& P : Mark->Thuds) { Sound->Play(ESmash::Thud, Tuning.Volume * Loud(P)); Street.Kick(P, 1500, 1500); for (int32 i = 0; i < 9; ++i) { const FVector V = FMath::VRand().GetSafeNormal2D(); Dust.Add(P + V * 500, V * FMath::FRandRange(500.f, 1300.f) + FVector(0, 0, 120), 700, 1900, 5, 0.8f * Tuning.Dust); } }
+		for (const FVector& P : Mark->Splashes) { Sound->Play(ESmash::Thud, Tuning.Volume * Loud(P)); for (int32 i = 0; i < 26; ++i) { const FVector V = FMath::VRand().GetSafeNormal2D(); Dust.Add(P + V * FMath::FRandRange(200.f, 900.f), V * FMath::FRandRange(200.f, 900.f) + FVector(0, 0, FMath::FRandRange(900.f, 3400.f)), 450, 1100, 2.6f, 0.95f, 1.6f); } }
+		Mark->Bombs.Reset(); Mark->Thuds.Reset(); Mark->Splashes.Reset();
 	}
 	for (ATower* X : Towers)
 	{
 		if (X->Topples == X->SeenTopples) { continue; }
-		if (X == Star && X->SeenTopples == 0) { X->bShot = true; Announce(X->Kind().Words); UE_LOGF(LogTemp, Display, "SMASH star %ls", X->Kind().Name); }
+		if (X->Kind().IsMark() && X->SeenTopples == 0) { X->bShot = true; Announce(X->Kind().Words); UE_LOGF(LogTemp, Display, "SMASH star %ls", X->Kind().Name); }
 		if (X->SeenTopples == 0 && !X->bShot)
 		{
 			// ミサイルを当てていないのに倒れた＝巻き込まれた
@@ -1173,12 +1176,21 @@ void ASmashPawn::UpdateChain(float Dt, float Real)
 	}
 	ChainTimer += Dt;
 	if (ChainTimer < 0.08f || Tuning.ChainResist <= 0) { return; }
-	for (ATower* X : Towers)
+	// 押せるのは近くのビルだけなので、遠い組は調べない。目玉の建物は遠くまで転がるので、いつも調べる
+	TArray<ATower*> Fallen;
+	for (ATower* X : Towers) { if (X->HasFallen()) { Fallen.Add(X); } }
+	for (ATower* Y : Towers)
 	{
-		if (!X->HasFallen()) { continue; }
+		if (Y->HasFallen()) { continue; }
+		int32 Near = 0;
+		for (const ATower* X : Fallen) { Near += FVector::DistSquared2D(X->GetActorLocation(), Y->GetActorLocation()) < FMath::Square(18000.0); }
+		Y->Relax(Near * ChainTimer);
+	}
+	for (ATower* X : Fallen)
+	{
 		for (ATower* Y : Towers)
 		{
-			if (X != Y && X->PressOn(*Y, ChainTimer)) { Shake = FMath::Min(1.5f, Shake + 0.5f); Sound->Play(ESmash::Thud, Tuning.Volume * 0.8f * Loud(Y->GetActorLocation())); }
+			if (X != Y && (X->Kind().IsMark() || FVector::DistSquared2D(X->GetActorLocation(), Y->GetActorLocation()) < FMath::Square(18000.0)) && X->PressOn(*Y, ChainTimer)) { Shake = FMath::Min(1.5f, Shake + 0.5f); Sound->Play(ESmash::Thud, Tuning.Volume * 0.8f * Loud(Y->GetActorLocation())); }
 		}
 		X->RememberPositions();
 	}
@@ -1570,7 +1582,7 @@ float FGlide::Step(bool bPlus, bool bMinus, bool bHitPlus, bool bHitMinus, float
 static double RingSize(double Angle)
 {
 	const double C = FMath::Cos(FMath::DegreesToRadians(Angle)), S = FMath::Sin(FMath::DegreesToRadians(Angle));
-	return FMath::Pow(FMath::Pow(C / 27500, 4) + FMath::Pow(S / 20000, 4), -0.25);
+	return FMath::Pow(FMath::Pow(C / 50000, 4) + FMath::Pow(S / 36000, 4), -0.25);
 }
 
 static double RingBase(double Zoom) { return FMath::Lerp(1.0, 1.4, Zoom); }
@@ -1580,7 +1592,7 @@ static FVector RingAt(double Angle, double Zoom, double Out)
 {
 	const double C = FMath::Cos(FMath::DegreesToRadians(Angle)), S = FMath::Sin(FMath::DegreesToRadians(Angle));
 	const double R = RingSize(Angle) * (RingBase(Zoom) + Out);
-	return FVector(C * R, S * R, FMath::Lerp(4500.0, 24000.0, Zoom) + (City::Rows - 1) * City::Step * (0.5 + 0.5 * S)); // 坂の上の側では、その分だけ高く
+	return FVector(C * R, S * R, FMath::Lerp(4500.0, 30000.0, Zoom) + (City::Rows - 1) * City::Step * (0.5 + 0.5 * S)); // 坂の上の側では、その分だけ高く
 }
 
 /** 街の真ん中を見る向き */
@@ -1610,7 +1622,7 @@ void ASmashPawn::StartRing()
 /** そこを飛べる一番低い高さ。街の中では屋根の上、海の側で遠くへ下がったら橋の上 */
 double ASmashPawn::RingFloor(const FVector& P) const
 {
-	double Z = FMath::Lerp(P.Z, 13500.0, FMath::SmoothStep(23600.0, 28100.0, -P.Y));
+	double Z = FMath::Lerp(P.Z, 13500.0, FMath::SmoothStep(8000.0, 12500.0, City::Quay - P.Y));
 	for (ATower* X : Towers)
 	{
 		const FVector At = X->GetActorLocation();
@@ -1693,8 +1705,8 @@ void ASmashPawn::FlyFree(const FVector& Want, float HeliDt)
 	float T;
 	if (Step.Size() > 0.1 && Trace(HeliPos, HeliPos + Step + Step.GetSafeNormal() * 700, T, true)) { HeliVel *= -0.35f; }
 	else { HeliPos += Step; }
-	HeliPos.Z = FMath::Clamp(HeliPos.Z, City::Surface(HeliPos.Y) + 350, 20000.0);
-	const FVector2D Far = FVector2D(HeliPos).GetClampedToMaxSize(60000);
+	HeliPos.Z = FMath::Clamp(HeliPos.Z, City::Surface(HeliPos.Y) + 350, 32000.0);
+	const FVector2D Far = FVector2D(HeliPos).GetClampedToMaxSize(105000);
 	HeliPos.X = Far.X; HeliPos.Y = Far.Y;
 }
 

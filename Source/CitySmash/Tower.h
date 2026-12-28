@@ -1,6 +1,7 @@
 #pragma once
 #include "GameFramework/Actor.h"
 #include <atomic>
+#include "GeometryCollection/GeometryCollectionComponent.h"
 #include "Tower.generated.h"
 
 class UGeometryCollection;
@@ -11,7 +12,7 @@ struct FTuning
 	int32 Floors = 22;
 	float BlastRadius = 700, ColumnCapacity = 1.3f, FailSpeed = 3, ElementStrength = 1.5e5f, ShardStrength = 6e4f;
 	float BlastSpeed = 1400, MinImpactSpeed = 15, MissileSpeed = 14000, Gravity = 2.5f, CrackSpread = 0.95f, SnapAngle = 24;
-	float HeliSpeed = 5000, HeliClimb = 3000, AimSpeed = 2.3f, SlowRate = 0.2f, Shake = 0, LapTime = 40, Glide = 45, AheadSpeed = 3000, EscapeSpeed = 1200, SecondBlast = 1, Dust = 1, Volume = 0.8f, AutoSlow = 3, ChainResist = 5, Pierce = 0.6f, HeavyMax = 1, MovingMax = 2500, LaserSize = 1.6f, LaserSweep = 20, ClusterCount = 20, ClusterWide = 7500, ClusterSize = 0.8f, OrbitWide = 14000, MeltWide = 6500;
+	float HeliSpeed = 5000, HeliClimb = 3000, AimSpeed = 2.3f, SlowRate = 0.2f, Shake = 0, LapTime = 55, Glide = 45, AheadSpeed = 4500, EscapeSpeed = 1200, SecondBlast = 1, Dust = 1, Volume = 0.8f, AutoSlow = 3, ChainResist = 5, Pierce = 0.6f, HeavyMax = 1, MovingMax = 2500, LaserSize = 1.6f, LaserSweep = 20, ClusterCount = 20, ClusterWide = 7500, ClusterSize = 0.8f, OrbitWide = 14000, MeltWide = 6500;
 	void Load();
 };
 
@@ -102,6 +103,22 @@ private:
 	void MakeCollection(const FTuning& Tuning);
 };
 
+/** ビルの本物の形。物理の部品は1棟で約6,000個あり、持っているだけで毎コマ重いので、要るビルだけが持つ */
+UCLASS()
+class UTowerBody : public UGeometryCollectionComponent
+{
+	GENERATED_BODY()
+public:
+	bool bSolid = false;
+	virtual bool ShouldCreatePhysicsState() const override { return bSolid && Super::ShouldCreatePhysicsState(); }
+	/** 形を渡す。外枠はこちらで求めた物を使わせる（エンジンに任せると、渡す手間の3分の2がこれになる） */
+	void SetPose(TArray<FTransform>&& P, const FBox& Around);
+	/** 止まったがれき。エンジンは動いている物として毎コマ描き足すので、その印を外す（街じゅうが崩れた後の描画の約3割） */
+	void Calm(bool bOn);
+private:
+	const void* Calmed = nullptr; // 印を外した相手（描画の部品は作り直されることがある）
+};
+
 /** 箱の部材（柱・床・外壁）でできたビル。崩れる物理はChaos、柱が支えきれるかの判定は自前。 */
 UCLASS()
 class ATower : public AActor
@@ -160,6 +177,8 @@ public:
 	void StandBoxes(TArray<FBox>& Out, double Margin) const;
 	/** このビルから倒れてきた塊が、隣のビルを押す。耐えきれなくなったら true（隣が倒れ始める） */
 	bool PressOn(ATower& Other, float Dt);
+	/** 隣から受けた力は、だんだん抜ける。軽くもたれているだけなら倒れない */
+	void Relax(float Dt) { Load = FMath::Max(0.f, Load - 3 * Dt); }
 	/** 次の PressOn で速さを測れるように、今の位置を覚える */
 	void RememberPositions();
 	/** 外側だけの形の裏で、本物も描く（初めて壊れるときに一瞬黒くならないように、起動直後に描く準備をさせる） */
@@ -220,6 +239,22 @@ private:
 		int32 Roll = INDEX_NONE; double Head = 0, Spin = 0, Speed = 0, Tilt = 0, Trail = 0; bool bLong = false, bWet = false; }; // Roll=転がっている部品の番号
 	struct FBit { FVector Vel = FVector::ZeroVector, Axis = FVector::UpVector; float Spin = 0, Life = 0; uint8 State = 0; FTransform3f From, To; }; // 0=ついている 1=飛ぶ 2=落ち着く 3=止まった
 	void StepLight(double Dt);
+	/** 軽い崩れ方のビル全部を、手分けして1コマ進める。1コマに1回だけ動く */
+	static void StepAll(double Dt);
+	void Hand();   // 進めた結果を、順番に街と画面へ渡す
+	void Harden(); // 溶けきった溜まりを、地面の高さに足す
+	struct FFall { int32 e, s; FVector P; FQuat4f Q; };
+	TArray<FFall> Falls;              // 地面に着いたかけら。積もる場所は、順番に決める
+	TArray<FTransform> Ready; FBox Around = FBox(ForceInit); // 画面へ渡す形と、その外枠
+	TArray<FBox> Stand;               // 立っている部分の箱（1コマに1回）
+	FRandomStream Dice;               // 手分けしても毎回同じ壊れ方になるように、ビルごとに持つ
+	/** 物理の部品を用意する。細かく崩すビルと、その隣だけが持つ */
+	void Solidify();
+	void SolidifyAround();
+	uint64 SolidAt = 0;
+	float AroundAge = -99;
+	static TArray<TWeakObjectPtr<ATower>> Soon; // 用意を待っている隣のビル（1コマに1棟ずつ）
+	TArray<FPending> Late;            // 物理の用意ができてから行う爆発
 	// 目玉の建物（Landmark.cpp）
 	void StepParts(float Dt);
 	void DropPart(int32 p);
@@ -259,7 +294,7 @@ private:
 	void Break(const TArray<int32>& Release, const TArray<int32>& Upper);
 
 	UPROPERTY() TObjectPtr<UTowerType> Type;
-	UPROPERTY() TObjectPtr<UGeometryCollectionComponent> Comp;
+	UPROPERTY() TObjectPtr<UTowerBody> Comp;
 	FTuning Tuning;
 	TArray<FElement> Elements;
 	TArray<FPending> Pending;
@@ -275,5 +310,11 @@ private:
 	// 物理の計算側だけが触る（Num は表示用）
 	struct FFrozen { TMap<int32, int32> Still; TSet<int32> Bones; std::atomic<int32> Num = 0, Moving = 0; };
 	TSharedPtr<FFrozen, ESPMode::ThreadSafe> Frozen = MakeShared<FFrozen, ESPMode::ThreadSafe>();
-	TArray<FVector3f> LastPos;
+	TArray<FVector3f> LastPos; bool bKept = false; // bKept=止まってからの位置を覚え終えた
+	bool bStrain = false, bQuiet = false;          // 重さに耐えきれない柱がある／止まっていて、柱の計算を休める
+	mutable double TopZ = 0; mutable uint64 TopAt = 0; // StandTop の控え（1コマに1回だけ数える）
+	double FindTop() const;
+	/** 細かい計算の破片が、近くで動いているか */
+	bool IsNearDebris() const;
+	mutable int32 Released = 0; // NumReleased の控え
 };

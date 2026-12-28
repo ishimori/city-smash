@@ -124,7 +124,8 @@ private:
 	UPROPERTY() TObjectPtr<ATower> Tower;              // いま見ているビル（最後に撃ったビル）
 	UPROPERTY() TArray<TObjectPtr<UTowerType>> Types;  // ビルの型。壊れにくさの数値が変わったときだけ作り直す
 	FString TypesKey;
-	UPROPERTY() TObjectPtr<ATower> Star;               // 街の目玉の建物（ない街もある）
+	UPROPERTY() TObjectPtr<ATower> Star;               // その街の目玉の建物。始めの画面に入れる（ない街もある）
+	UPROPERTY() TArray<TObjectPtr<ATower>> Stars;      // 散らした分も合わせた、目玉の建物の全部
 	UPROPERTY() TArray<TObjectPtr<class UInstancedStaticMeshComponent>> Shells; // 型ごとに、壊れていないビルをまとめて描く
 	UPROPERTY() TObjectPtr<class USmashSound> Sound;
 	UPROPERTY() TObjectPtr<AActor> Heli;

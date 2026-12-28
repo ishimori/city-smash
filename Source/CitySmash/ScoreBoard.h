@@ -15,8 +15,8 @@ struct FScoreBoard
 	struct FArm { const TCHAR* Name; int64 At; int32 Max; };
 	static const FArm Arm[Arms];
 
-	/** InSaveFile=ベストと合計を残すファイル（空なら残さない） */
-	void Begin(const FString& InSaveFile, bool bInChallenge);
+	/** InSaveFile=ベストと合計を残すファイル（空なら残さない）。InOldFile=街が4分の1の広さだったころの記録。読むだけで、書き換えない */
+	void Begin(const FString& InSaveFile, const FString& InOldFile, bool bInChallenge);
 	/** 街を建て直したとき。0点・30発に戻す。InKind=街の種類（FLayout::Themes の番号。番号0の街では-1） */
 	void Reset(int32 InKind);
 	/** 30発勝負と撃ち放題を切り替える */
@@ -61,7 +61,8 @@ private:
 	EWeapon Weapon = EWeapon::Missile;
 	int32 Ammo = MaxAmmo, Left[Arms] = {}, Down = 0;
 	int64 Score = 0, Best = 0 /* 全部の街を通して */, Total = 0, Full = 0; // Full=街全体の重さ（トン）
-	static constexpr double Perfect = 776457; // 街を全部崩したときの点数。番号0の街の重さ（トン）と同じで、その街では1トン＝1点
+	static constexpr double Perfect = 776457 * 4; // 街を全部崩したときの点数。広げる前の4倍にして、1棟あたりの点を前とそろえる
+	int64 OldBest = 0; // 広げる前の街のベスト
 	double Shown = 0, Gain = 0;
 	float Timer = 0, GainAge = 9, Quiet = 0, Waited = 0, DoneAge = 0;
 	TSharedPtr<STextBlock> ScoreText, GainText, AmmoText, BestText, SwitchText, ResultText, NoteText, ArmText[Arms];

@@ -159,9 +159,9 @@ void FStreet::Begin(UWorld* World)
 		const double Y = City::RowY(R) + City::Flat + (City::RowGap - 2 * City::Flat) * T;
 		for (double X = 500 - City::Wide; X < City::Wide - 500; X += Rng.FRandRange(520.f, 900.f)) { Plant(X, Y + Rng.FRandRange(-90.f, 90.f)); }
 	}
-	for (int32 i = 0; i < 90; ++i) { const double X = Rng.FRandRange(-1.f, 1.f) * City::Wide, Y = Y1 + FMath::Square(Rng.FRand()) * 7000 + 350; Put(Trees[Rng.RandHelper(2)], FVector(X, Y, City::Ground(Y) - 10), Rng.FRandRange(0.f, 360.f), TreeHalf, 0.45f, Rng.FRandRange(0.8f, 1.4f)); }
+	for (int32 i = 0; i < 170; ++i) { const double X = Rng.FRandRange(-1.f, 1.f) * City::Wide, Y = Y1 + FMath::Square(Rng.FRand()) * 7000 + 350; Put(Trees[Rng.RandHelper(2)], FVector(X, Y, City::Ground(Y) - 10), Rng.FRandRange(0.f, 360.f), TreeHalf, 0.45f, Rng.FRandRange(0.8f, 1.4f)); }
 	// 街の左右の外側にも木立を作る。街に近いほど濃く
-	for (int32 i = 0; i < 260; ++i)
+	for (int32 i = 0; i < 420; ++i)
 	{
 		const double X = (i % 2 ? 1 : -1) * (City::Wide + 500 + FMath::Square(Rng.FRand()) * 14000), Y = Rng.FRandRange((float)City::Quay + 500, (float)Y1 + 6000);
 		Put(Trees[Rng.RandHelper(2)], FVector(X, Y, City::Ground(Y) - 10), Rng.FRandRange(0.f, 360.f), TreeHalf, 0.45f, Rng.FRandRange(0.9f, 1.7f));
