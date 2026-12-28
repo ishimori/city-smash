@@ -852,6 +852,7 @@ void ASmashPawn::FireLaser(const FVector& From, const FVector& Dir)
 	if (Tg <= 1) { Street.Kick(End, Tuning.BlastRadius * 1.6, 2600); Burn(End, Dir, true); }
 	FBeam B;
 	B.From = From; B.End = End;
+	B.Pin = Hits.Num() ? FMath::Lerp(From, End, (double)Hits[0].T) : End;
 	B.bFollow = Mode != EMode::Orbit && FVector::Dist(From, HeliPos) < 1000;
 	B.Muzzle = HeliRot.UnrotateVector(From - HeliPos);
 	const FLinearColor Colors[] = { FLinearColor(0.80f, 0.96f, 1), FLinearColor(0.04f, 0.46f, 1), FLinearColor(0.03f, 0.16f, 0.9f) };
@@ -886,8 +887,17 @@ void ASmashPawn::UpdateBeams(float Dt)
 			Beams.RemoveAt(i);
 			continue;
 		}
-		// 出ている間は、ヘリが動いても発射口から出続ける
-		if (B.bFollow && After <= 0) { B.From = HeliPos + HeliRot.RotateVector(B.Muzzle); }
+		// 消えきるまで、ヘリが動いても発射口から出続ける。最初に当たった所を通り続けるので、燃えている所からずれない
+		if (B.bFollow)
+		{
+			FVector Way = (B.End - B.From).GetSafeNormal();
+			B.From = HeliPos + HeliRot.RotateVector(B.Muzzle);
+			const FVector To = (B.Pin - B.From).GetSafeNormal();
+			if ((To | HeliRot.Vector()) > 0.3) { Way = To; } // 追い越したら、後ろへは向けずにそのままの向きで
+			B.End = B.From + Way * AimReach;
+			const double Tg = HitGround(B.From, B.End);
+			if (Tg <= 1) { B.End = FMath::Lerp(B.From, B.End, Tg); }
+		}
 		const FVector Dir = (B.End - B.From).GetSafeNormal();
 		const double Full = FVector::Dist(B.From, B.End), Neck = FMath::Min<double>(BeamHead0, Full * 0.6);
 		const float Rise = FMath::Min(1.f, B.Age / 0.10f), Burst = 1 + 0.35f * FMath::Exp(-B.Age * 7), Breath = 1 + 0.04f * FMath::Sin(B.Age * 21);
@@ -935,7 +945,6 @@ void ASmashPawn::Burn(const FVector& P, const FVector& Dir, bool bFirst)
 
 void ASmashPawn::UpdateMissiles(float Dt)
 {
-	UpdateBeams(Dt);
 	UpdateClusters(Dt);
 	UpdateOrbits(Dt);
 	for (int32 i = Missiles.Num() - 1; i >= 0; --i)
@@ -1842,6 +1851,7 @@ void ASmashPawn::Tick(float Dt)
 	Sound->Update(Real, FMath::GetMappedRangeValueClamped(FVector2f(0.2f, 1), FVector2f(0.5f, 1), Slow));
 
 	if (Mode == EMode::Orbit) { TickOrbit(PC, Real); } else { TickHeli(PC, Real); }
+	UpdateBeams(Dt); // ヘリを動かした後に。先だと、発射口から1コマ分ずれる
 	const double T1 = FPlatformTime::Seconds();
 	UpdateDust(Dt);
 	CostDust += FPlatformTime::Seconds() - T1;

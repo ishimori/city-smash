@@ -137,7 +137,7 @@ private:
 	struct FFlash { TWeakObjectPtr<AActor> Actor; float Age = 0, Peak = 0, Life = 0.45f; };
 	TArray<FFlash> Flashes;
 	/** 光の線。芯・光・もやの3重で、根もとは細く、先は太い */
-	struct FBeam { TWeakObjectPtr<AActor> Head[3], Body[3]; TWeakObjectPtr<class UMaterialInstanceDynamic> Paint[6]; FVector From, End, Muzzle; bool bFollow = false; float Age = 0; };
+	struct FBeam { TWeakObjectPtr<AActor> Head[3], Body[3]; TWeakObjectPtr<class UMaterialInstanceDynamic> Paint[6]; FVector From, End, Muzzle, Pin; bool bFollow = false; float Age = 0; };
 	void UpdateBeams(float Dt);
 	/** 起動直後の1秒だけ、壊れたビルとレーザーを見えない形で描いておく */
 	void WarmUp(float Real);
